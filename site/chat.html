@@ -2,6 +2,8 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-wlK8auaW8TqAziT36fxAIzK3N+siM4wKEMKBU/Ypld0=' https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js https://cdn.jsdelivr.net/npm/@highlightjs/cdn-assets@11.9.0/highlight.min.js https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net/npm/@highlightjs/cdn-assets@11.9.0/ https://cdn.jsdelivr.net/npm/katex@0.16.11/; img-src 'self' data: blob:; font-src 'self' data: https://cdn.jsdelivr.net/npm/katex@0.16.11/; connect-src 'self' https://open-verse-ai.boukeilehm.workers.dev http://localhost:8787 http://127.0.0.1:8787; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Open Verse Ai Chat</title>
 <meta name="description" content="Chat with Open Verse Ai: saved chats, folders, pins, file uploads, model choice and memory.">
@@ -33,7 +35,7 @@
     <a class="rail-btn" href="portal.html" title="API keys" aria-label="API keys">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="8" cy="15" r="4"/><path d="m10.8 12.2 9.2-9.2M17 6l3 3M15 8l2 2"/></svg>
     </a>
-    <div class="avatar" title="Mohammad">M</div>
+    <div class="avatar" id="avatar" title="You">•</div>
   </nav>
 
   <!-- Chat list panel (opens from the rail) -->
@@ -75,7 +77,7 @@
 
     <section class="thread" id="thread" aria-live="polite"></section>
 
-    <section class="hello" id="hello"><h1>What's up, Mohammad?</h1></section>
+    <section class="hello" id="hello"><h1 id="hello-title">What's up?</h1></section>
 
     <form class="composer" id="composer" autocomplete="off">
       <div class="pill" id="pill">

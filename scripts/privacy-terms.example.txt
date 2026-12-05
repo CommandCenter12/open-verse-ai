@@ -1,0 +1,6 @@
+# Copy to private/privacy-terms.txt (gitignored) and list words that identify you,
+# one per line: first and last name, usernames, school file names, numbers you use.
+# The trading-skills importer skips any file containing one of them.
+your-first-name
+your-last-name
+your-username

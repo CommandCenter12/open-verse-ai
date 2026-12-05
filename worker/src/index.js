@@ -1,7 +1,7 @@
 // Open Verse Ai API: Cloudflare Worker entry point.
-import { HttpError, json, errorResponse, readJson, corsHeaders, withHeaders } from './http.js';
+import { HttpError, json, errorResponse, readJson, corsHeaders, withHeaders, MAX_ASK_BODY_BYTES } from './http.js';
 import { createKey, authenticate, touchKey, revokeKey, sha256Hex } from './keys.js';
-import { enforceAsk, usage, hit, intVar, windows, cleanup, reserveGeneral } from './ratelimit.js';
+import { enforceAsk, usage, hit, intVar, windows, cleanup, reserveGeneral, generalCost } from './ratelimit.js';
 import { validateQuestion } from './qa.js';
 import { resolveAsk } from './ask.js';
 import { aiConfigured, DEFAULT_MODEL, MODELS, MODEL_ORDER, modelChain, PLUS } from './general.js';
@@ -92,14 +92,14 @@ async function route(request, env, ctx) {
       label: row.label,
       created_at: row.created_at,
       last_used_at: row.last_used_at,
-      usage: await usage(env.DB, row.key_hash, env),
+      usage: await usage(env.DB, row, env),
     });
   }
 
   if (path === '/v1/ask') {
     if (method !== 'POST') throw new HttpError(405, 'method_not_allowed', 'Use POST.');
     const row = await authenticate(request, env.DB);
-    const body = await readJson(request); // validate before spending quota
+    const body = await readJson(request, MAX_ASK_BODY_BYTES); // validate before spending quota
     const { question, topK, sourcesOnly, useMemory, model, style, attachments } = validateQuestion(body);
     // Optional saved chat (owner only): its recent messages give the model context, and the
     // exchange is saved back to it.
@@ -127,7 +127,8 @@ async function route(request, env, ctx) {
       topK,
       sourcesOnly,
       env,
-      reserveGeneral: () => reserveGeneral(env.DB, row.key_hash, env),
+      reserveGeneral: (cost = 1) => reserveGeneral(env.DB, row, env, cost),
+      generalCost: generalCost(model, env),
       model,
       style,
       attachments,
@@ -143,7 +144,9 @@ async function route(request, env, ctx) {
       // Approximate location of the caller (from Cloudflare), only for "weather" with no city.
       where: request.cf && request.cf.latitude ? { latitude: request.cf.latitude, longitude: request.cf.longitude, city: request.cf.city, country: request.cf.country } : null,
     });
-    if (learning && shouldLearn(result)) {
+    // Answers about attached files or web pages are not learned: text inside them could
+    // otherwise plant lasting instructions in memory.
+    if (learning && attachments.length === 0 && shouldLearn(result)) {
       ctx.waitUntil(saveConversation(env.DB, question, result).catch((e) => console.error('learn failed', e.message)));
       result.learned = true;
     }
@@ -214,7 +217,9 @@ async function route(request, env, ctx) {
     if (method !== 'DELETE') throw new HttpError(405, 'method_not_allowed', 'Use DELETE.');
     const row = await authenticate(request, env.DB);
     requireOwnerKey(row);
-    return json(await deletePasskey(env.DB, row.id, decodeURIComponent(path.slice('/v1/passkeys/'.length))));
+    let id;
+    try { id = decodeURIComponent(path.slice('/v1/passkeys/'.length)); } catch { throw new HttpError(400, 'invalid_id', 'Malformed passkey id.'); }
+    return json(await deletePasskey(env.DB, row.id, id));
   }
   if (path === '/v1/sessions/current') {
     if (method !== 'DELETE') throw new HttpError(405, 'method_not_allowed', 'Use DELETE.');

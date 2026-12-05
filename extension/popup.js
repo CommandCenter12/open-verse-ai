@@ -1,5 +1,5 @@
 // Open Verse Ai Chrome extension popup.
-// - Owner key encrypted with an 8-digit PIN (PBKDF2-SHA256 600k → AES-GCM), stored in chrome.storage.local.
+// - Owner key encrypted with a passcode (12+ characters; older 8-digit PINs still unlock) (PBKDF2-SHA256 600k → AES-GCM), stored in chrome.storage.local.
 // - While unlocked, the key sits in chrome.storage.session (memory only, gone when Chrome closes) for 15 minutes.
 // - The page is read ONLY when you ask (activeTab + scripting), and sent as an attachment the API treats as data.
 (() => {
@@ -56,13 +56,14 @@
   }
 
   // ---------- setup / unlock / lock ----------
-  const digits = (el) => el.addEventListener('input', () => { el.value = el.value.replace(/\D/g, '').slice(0, 8); });
+  const MIN_NEW = 12, MIN_OLD = 8;
+  const digits = (el) => el.addEventListener('input', () => { if (el.value.length > 64) el.value = el.value.slice(0, 64); });
   ['#pin1', '#pin2', '#pin'].forEach((s) => digits($(s)));
   $('#save').addEventListener('click', async () => {
     const key = $('#key').value.trim(), p1 = $('#pin1').value, p2 = $('#pin2').value;
     if (!KEY_RE.test(key)) return status("That doesn't look like an Open Verse Ai key.", 'err');
-    if (p1.length !== 8) return status('The PIN must be 8 digits.', 'err');
-    if (p1 !== p2) return status("The PINs don't match.", 'err');
+    if (p1.length < MIN_NEW) return status(`Use at least ${MIN_NEW} characters. A short phrase works well.`, 'err');
+    if (p1 !== p2) return status("The passcodes don't match.", 'err');
     $('#save').disabled = true; status('Checking key…');
     try {
       const r = await fetch(apiBase + '/v1/me', { headers: { Authorization: 'Bearer ' + key } });
@@ -78,9 +79,9 @@
   });
   async function unlock() {
     const { fails = 0, until = 0 } = await store.get(['fails', 'until']);
-    if (until > Date.now()) return status(`Too many wrong PINs. Try again in ${Math.ceil((until - Date.now()) / 1000)}s.`, 'err');
+    if (until > Date.now()) return status(`Too many wrong tries. Try again in ${Math.ceil((until - Date.now()) / 1000)}s.`, 'err');
     const pin = $('#pin').value;
-    if (pin.length !== 8) return status('Enter all 8 digits.', 'err');
+    if (pin.length < MIN_OLD) return status('Enter your passcode.', 'err');
     $('#unlock').disabled = true; status('Unlocking…');
     try {
       ownerKey = await openVault(pin);
@@ -89,12 +90,11 @@
     } catch {
       const n = fails + 1;
       await store.set({ fails: n, until: n >= 5 ? Date.now() + Math.min(3600, 30 * 2 ** (n - 5)) * 1000 : 0 });
-      $('#pin').value = ''; status(n >= 5 ? 'Wrong PIN. Wait 30s or more.' : 'Wrong PIN.', 'err');
+      $('#pin').value = ''; status(n >= 5 ? 'Wrong passcode. Wait 30s or more.' : 'Wrong passcode.', 'err');
     } finally { $('#unlock').disabled = false; }
   }
   $('#unlock').addEventListener('click', unlock);
   $('#pin').addEventListener('keydown', (e) => { if (e.key === 'Enter') unlock(); });
-  $('#pin').addEventListener('input', () => { if ($('#pin').value.length === 8) unlock(); });
   $('#lock').addEventListener('click', async () => { ownerKey = null; await session.remove(['key', 'at']); $('#answer').hidden = true; status('Locked.'); show('locked'); });
   $('#forget').addEventListener('click', async () => {
     if (!confirm('Remove the saved key from this extension? You will need your owner key to set it up again.')) return;
@@ -179,12 +179,14 @@
     if (question.length > 500) return status('Questions can be up to 500 characters.', 'err');
     $('#ask').disabled = true; $('#answer').hidden = true;
     try {
+      // Page text is untrusted: don't mix it with personal memory (and the server never learns from it).
       const body = { question, ...(think ? { model: 'plus' } : {}) };
       let page = null;
       if ($('#use-page').checked) {
         status('Reading the page…');
         page = await readPage();
         body.attachments = [{ name: `${page.selection ? 'Highlighted text from' : 'Web page'}: ${page.title || page.url || 'this page'}`.slice(0, 100), text: `${page.url ? `URL: ${page.url}\n\n` : ''}${page.text}` }];
+        body.use_memory = false;
       }
       if ($('#save-chat').checked) {
         const c = await api('/v1/chats', {});

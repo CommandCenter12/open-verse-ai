@@ -13,20 +13,20 @@
 
   <!-- First run: save the owner key, encrypted with a PIN -->
   <section id="setup" hidden>
-    <p class="muted">Paste your owner key once. It's encrypted with your PIN and stays in this extension only.</p>
+    <p class="muted">Paste your owner key once. It's encrypted with your passcode and stays in this extension only.</p>
     <label for="key">Owner key</label>
     <input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="ova_…">
-    <label for="pin1">Choose an 8-digit PIN</label>
-    <input id="pin1" class="pin" type="password" inputmode="numeric" maxlength="8" autocomplete="off">
-    <label for="pin2">Repeat PIN</label>
-    <input id="pin2" class="pin" type="password" inputmode="numeric" maxlength="8" autocomplete="off">
+    <label for="pin1">Choose a passcode (at least 12 characters)</label>
+    <input id="pin1" class="pin" type="password" maxlength="64" autocomplete="off">
+    <label for="pin2">Repeat passcode</label>
+    <input id="pin2" class="pin" type="password" maxlength="64" autocomplete="off">
     <button id="save">Encrypt and save</button>
   </section>
 
   <!-- Locked -->
   <section id="locked" hidden>
-    <label for="pin">Enter your 8-digit PIN</label>
-    <input id="pin" class="pin" type="password" inputmode="numeric" maxlength="8" autocomplete="off">
+    <label for="pin">Enter your passcode</label>
+    <input id="pin" class="pin" type="password" maxlength="64" autocomplete="off">
     <button id="unlock">Unlock</button>
     <button class="link" id="forget">Forget saved key</button>
   </section>

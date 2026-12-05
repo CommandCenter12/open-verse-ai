@@ -81,11 +81,15 @@ cd worker && npm test
 | `REPO_URL` | `wrangler.toml` | no | Builds source links in answers |
 | `RATE_PER_MINUTE` | `wrangler.toml` | no | Asks per key per minute (20) |
 | `QUOTA_PER_DAY` | `wrangler.toml` | no | Asks per key per UTC day (500) |
-| `KEYS_PER_IP_DAY` | `wrangler.toml` | no | New keys per network per UTC day (20; code fallback 3) |
+| `KEYS_PER_IP_DAY` | `wrangler.toml` | no | New keys per network per UTC day (3) |
 | `GENERAL_ENABLED` | `wrangler.toml` | no | `"false"` turns off Llama answers |
 | `AI_MODEL` | `wrangler.toml` | no | Workers AI model id |
-| `GENERAL_PER_DAY` | `wrangler.toml` | no | Llama answers per key per UTC day (50) |
-| `GENERAL_GLOBAL_PER_DAY` | `wrangler.toml` | no | Llama answers across all keys per day (2000) |
+| `GENERAL_PER_DAY` | `wrangler.toml` | no | AI answers per public key per UTC day (20) |
+| `GENERAL_GLOBAL_PER_DAY` | `wrangler.toml` | no | AI answers across all public keys per day (300) |
+| `GENERAL_PLUS_COST` | `wrangler.toml` | no | How many AI answers one `plus` answer counts as (4) |
+| `GENERAL_PRIORITY_PER_DAY` | `wrangler.toml` | no | AI answers per priority key per day (400) |
+| `GENERAL_PRIORITY_GLOBAL_PER_DAY` | `wrangler.toml` | no | AI answers across all priority keys per day (2000) |
+| `PRIORITY_KEY_HASHES` | `wrangler secret put` | yes | Comma-separated SHA-256 hashes of extra priority keys (e.g. the trading bot). Owner keys are always priority. Get a hash with `node scripts/key-hash.mjs` (never prints the key) |
 | `AI` binding | `wrangler.toml` `[ai]` | no | Workers AI; no API key needed |
 | `PASSKEY_ORIGINS` | `wrangler.toml` | no | Pages allowed to use passkeys (hostname = RP ID) |
 | `PASSKEY_ATTEMPTS_PER_HOUR` | `wrangler.toml` | no | Passkey attempts per network per hour (30) |
@@ -163,14 +167,14 @@ Weather and market-price questions skip the docs. Llama picks a tool (`get_weath
 
 Facts go into every owner prompt (≈1,800 chars, newest first). Answered owner questions are saved (redacted) as searchable conversations (`source = 'openverse'`, newest 5,000 kept). Not saved: live data, math, questions about past conversations, "I don't know" answers (they would make memory quote itself). `memory:upload` replaces imported data but keeps facts and learned conversations. Off switch: `MEMORY_LEARN = "false"` or `"use_memory": false` per request.
 
-## Lock screen (PIN + Touch ID)
+## Lock screen (passcode + Touch ID)
 
 Every page of the site is behind a lock screen like Command Center's.
 
-- **First time on a device:** paste your owner key and choose an 8-digit PIN. The key is encrypted with AES-GCM using a key from your PIN (PBKDF2-SHA256, 600,000 rounds) and stored **only in that browser** (`localStorage`). It is never published, so the PIN can't be brute-forced from the internet.
+- **First time on a device:** paste your owner key and choose a passcode of at least 12 characters (older 8-digit PINs still unlock). The key is encrypted with AES-GCM using a key from your passcode (PBKDF2-SHA256, 600,000 rounds) and stored **only in that browser** (`localStorage`). It is never published, so the PIN can't be brute-forced from the internet.
 - **Unlock:** PIN, or Touch ID / Face ID after tapping **Enable Touch ID** (two taps). Touch ID uses the passkey PRF secret to decrypt the key; browsers without PRF fall back to a non-extractable key kept in that browser.
 - **Two-step (PIN + Touch ID):** tap **Turn on two-step** (two taps, then confirm your PIN). The key is then encrypted with `HKDF(PBKDF2(PIN) ‖ PRF(passkey))`, so the PIN alone or the fingerprint alone cannot decrypt it; the old Touch-ID-only shortcut is removed. Needs a browser whose passkeys support PRF (recent Safari, or Chrome with iCloud Keychain / Google Password Manager); otherwise it refuses and the PIN lock stays as is. To turn it off or after losing the passkey: **Forget this device** and set up again with your owner key.
-- After 5 wrong PINs the screen waits 30 s, doubling up to 1 h. It auto-locks after 5 minutes idle; the unlocked key lives only in that tab.
+- After 5 wrong PINs the screen waits 30 s, doubling up to 1 h. It auto-locks after 5 minutes idle. The unlocked key lives only in the page's memory (never in web storage, which other GitHub Pages sites on the same `github.io` address can read), so each page load asks again.
 - **Forget this device** wipes the saved key and Touch ID from the browser.
 - The page HTML itself is public in this repo; what the lock protects is your owner key, and the API keys protect your data.
 - The older server-side passkey sign-in (`/v1/passkeys/*`) is switched off (`PASSKEY_ORIGINS = ""`).

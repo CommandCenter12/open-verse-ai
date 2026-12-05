@@ -9,6 +9,7 @@ import { existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { privacyTerms, privacyRegex } from './privacy-terms.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const outDir = join(root, 'knowledge');
@@ -104,7 +105,10 @@ const JAKE = [
   'trader-tax',
 ];
 
-const PRIVATE = /mohammad|nassereddin|boukeil|@gmail\.com|MathHw1|CommandCenter12|\b8871\b/i;
+// Personal words to skip come from private/privacy-terms.txt (gitignored), never from this file.
+const { terms: PRIVATE_TERMS, hasOwn } = privacyTerms();
+if (!hasOwn) console.warn('warning: private/privacy-terms.txt is missing or empty; only generic email checks run.');
+const PRIVATE = privacyRegex(PRIVATE_TERMS);
 
 function split(src) {
   const m = src.match(/^---\n([\s\S]*?)\n---\n?/);
