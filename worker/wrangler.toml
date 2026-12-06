@@ -11,9 +11,10 @@ QUOTA_PER_DAY = "500"
 KEYS_PER_IP_DAY = "3"
 # General (non-docs) answers via Workers AI. Set GENERAL_ENABLED = "false" to turn off.
 GENERAL_ENABLED = "true"
-AI_MODEL = "@cf/qwen/qwen3.8-27b"  # Alibaba Qwen (open weights): main model
-# Fallbacks follow MODEL_ORDER in src/general.js (Gemma 4 → Llama 4 → Llama 3.3 → Mistral).
-# Set AI_FALLBACK_MODEL = "none" to disable fallbacks.
+# "auto" picks ONE model per question (src/general.js routeModel): Qwen for math/reasoning/coding,
+# Llama 4 Scout (fastest) for everything else. Setting AI_MODEL here would force every question
+# to that one model and turn routing off. A backup model runs only if the first errors;
+# set AI_FALLBACK_MODEL = "none" to disable it.
 GENERAL_PER_DAY = "20"           # per public key, per UTC day
 GENERAL_GLOBAL_PER_DAY = "300"   # all public keys combined: caps what free keys can use
 GENERAL_PLUS_COST = "4"          # "plus" runs 3 models + a combine step, so it counts as 4
