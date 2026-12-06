@@ -55,7 +55,7 @@ test('falls back in tested order (Qwen → Gemma → Llama 4) and says so', asyn
   assert.deepEqual(models, ['@cf/qwen/qwen3.8-27b', '@cf/google/gemma-4-26b-a4b-it', '@cf/meta/llama-4-scout-17b-16e-instruct']);
   assert.equal(r.model, 'llama-4-scout-17b-16e-instruct');
   assert.equal(r.fallback_from, 'qwen3.8-27b');
-  assert.match(r.fallback_reason, /qwen3\.8-27b: capacity; gemma-4-26b-a4b-it: capacity/);
+  assert.equal(r.fallback_reason, 'qwen3.8-27b: error; gemma-4-26b-a4b-it: error');
 });
 
 test('at most 3 models are tried, then a clear failure', async () => {

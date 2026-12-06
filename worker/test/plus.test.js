@@ -41,7 +41,7 @@ test('one member failing still gives a combined answer; contributors show the fa
   } };
   const r = await ask(AI, 'What is the capital of France?');
   assert.equal(r.answer, 'Paris. Models: agreed.');
-  assert.deepEqual(r.contributors.find((c) => c.model.startsWith('gemma')), { model: 'gemma-4-26b-a4b-it', ok: false, error: 'capacity' });
+  assert.deepEqual(r.contributors.find((c) => c.model.startsWith('gemma')), { model: 'gemma-4-26b-a4b-it', ok: false, error: 'error' });
 });
 
 test('only one member answers: returned as a single-model answer, clearly labelled', async () => {

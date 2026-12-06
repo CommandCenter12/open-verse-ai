@@ -7,7 +7,7 @@
 #
 # What it does:
 #   1. Power: never sleep, start automatically after a power failure, wake for network, restart after a freeze
-#   2. Remote access: turns on Remote Login (SSH)
+#   2. Remote access: turns on Remote Login (SSH); offers keys-only SSH once you've added a key
 #   3. Checks FileVault + automatic login (these two must be changed in System Settings)
 #   4. Installs Ollama (Homebrew), starts it at every login, downloads models that fit your RAM
 #   5. Optional: installs the Command Center heartbeat if ~/trading-bot is on this Mac
@@ -71,6 +71,21 @@ else
   fi
 fi
 warn "Screen Sharing can't be turned on from a script: System Settings → General → Sharing → Screen Sharing"
+# SSH keys only: password logins over SSH can be guessed; keys can't. Only offered when this
+# account already has a key in ~/.ssh/authorized_keys (otherwise you'd lock yourself out),
+# and never applied by --yes without asking.
+SSHD_DROPIN=/etc/ssh/sshd_config.d/100-openverse-keys-only.conf
+if [ -f "$SSHD_DROPIN" ]; then ok "SSH: keys only (password logins off)"
+elif [ -s "$HOME/.ssh/authorized_keys" ] && grep -qE '^(ssh-|ecdsa-|sk-)' "$HOME/.ssh/authorized_keys"; then
+  warn "SSH still accepts passwords"
+  if [ "$MODE" != check ] && [ "$YES" != 1 ] && ask "Allow SSH logins with keys only (turn off password logins)?"; then
+    if printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' | sudo tee "$SSHD_DROPIN" >/dev/null; then
+      ok "SSH: keys only from the next login (undo: sudo rm $SSHD_DROPIN)"
+    else warn "Couldn't write $SSHD_DROPIN"; fi
+  fi
+else
+  warn "SSH accepts passwords. Add your MacBook's key first (on the MacBook: ssh-copy-id $(whoami)@$(scutil --get LocalHostName 2>/dev/null).local), then rerun to allow keys only."
+fi
 echo "  This Mac on your network: ${B}$(scutil --get LocalHostName 2>/dev/null).local${N}  (ssh $(whoami)@$(scutil --get LocalHostName 2>/dev/null).local)"
 
 # ---------- 3. FileVault + automatic login ----------

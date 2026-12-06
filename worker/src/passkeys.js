@@ -75,8 +75,11 @@ function requireCredential(body) {
   return r;
 }
 
-const verifyFailed = (err) =>
-  new HttpError(400, 'passkey_verification_failed', `Passkey could not be verified: ${err && err.message ? err.message : 'unknown error'}`);
+// Library details stay in the logs; callers only learn that verification failed.
+const verifyFailed = (err) => {
+  if (err) console.error('passkey verification failed', err && err.message ? err.message : err);
+  return new HttpError(400, 'passkey_verification_failed', 'Passkey could not be verified. Start again.');
+};
 
 // ---------- registration (requires an owner API key, never a session) ----------
 export async function registrationOptions(db, keyRow, ctx) {

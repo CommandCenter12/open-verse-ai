@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { answer, tradingIntent } from '../src/qa.js';
 import { tokenize } from '../src/tokenize.js';
+import { privacyTerms, privacyRegex } from '../../scripts/privacy-terms.mjs';
 
 const INDEX = JSON.parse(readFileSync(new URL('../src/knowledge-index.json', import.meta.url)));
 const TRADING = JSON.parse(readFileSync(new URL('../src/knowledge-trading-index.json', import.meta.url)));
@@ -38,5 +39,7 @@ test('non-trading questions never search the trading skills', () => {
 
 test('no personal skill was imported', () => {
   const text = TRADING.chunks.map((c) => c.text).join('\n');
-  assert.ok(!/morning-sync|nassereddin|boukeil|@gmail\.com/i.test(text));
+  // Personal words come from private/privacy-terms.txt (gitignored); generic email checks always run.
+  assert.ok(!privacyRegex(privacyTerms().terms).test(text));
+  assert.ok(!/morning-sync/i.test(text));
 });

@@ -6,21 +6,42 @@ export function intVar(value, fallback) {
   return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
-export async function hit(db, bucket, ttlSeconds) {
+export async function hit(db, bucket, ttlSeconds, amount = 1) {
   const expires = Math.floor(Date.now() / 1000) + ttlSeconds;
   const row = await db
     .prepare(
-      'INSERT INTO counters (bucket, count, expires_at) VALUES (?, 1, ?) ' +
-        'ON CONFLICT(bucket) DO UPDATE SET count = count + 1 RETURNING count'
+      'INSERT INTO counters (bucket, count, expires_at) VALUES (?, ?, ?) ' +
+        'ON CONFLICT(bucket) DO UPDATE SET count = count + excluded.count RETURNING count'
     )
-    .bind(bucket, expires)
+    .bind(bucket, amount, expires)
     .first();
   return row.count;
 }
 
 // Rolls back a hit that was rejected, so counters reflect accepted calls only.
-export async function undo(db, bucket) {
-  await db.prepare('UPDATE counters SET count = count - 1 WHERE bucket = ? AND count > 0').bind(bucket).run();
+export async function undo(db, bucket, amount = 1) {
+  await db.prepare('UPDATE counters SET count = MAX(0, count - ?) WHERE bucket = ?').bind(amount, bucket).run();
+}
+
+// Priority keys (owner keys, plus keys whose SHA-256 hash is listed in the PRIORITY_KEY_HASHES
+// secret, e.g. the trading bot) draw general (AI) answers from their own pool, so free public
+// keys can't use up the allowance they depend on.
+export function isPriority(row, env) {
+  if (!row) return false;
+  if (row.scope === 'owner') return true;
+  const list = String(env.PRIORITY_KEY_HASHES || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+  return Boolean(row.key_hash) && list.includes(String(row.key_hash).toLowerCase());
+}
+
+function generalLimits(row, env) {
+  return isPriority(row, env)
+    ? { pool: 'prio', perKey: intVar(env.GENERAL_PRIORITY_PER_DAY, 400), global: intVar(env.GENERAL_PRIORITY_GLOBAL_PER_DAY, 2000) }
+    : { pool: 'all', perKey: intVar(env.GENERAL_PER_DAY, 20), global: intVar(env.GENERAL_GLOBAL_PER_DAY, 300) };
+}
+
+// "plus" runs three models and a combine step, so it costs several general answers.
+export function generalCost(model, env) {
+  return model === 'plus' ? intVar(env.GENERAL_PLUS_COST, 4) : 1;
 }
 
 export async function peek(db, bucket) {
@@ -68,7 +89,9 @@ export async function enforceAsk(db, keyHash, env) {
   return { 'X-RateLimit-Limit': String(perMin), 'X-RateLimit-Remaining': String(Math.max(0, perMin - m)) };
 }
 
-export async function usage(db, keyHash, env) {
+export async function usage(db, row, env) {
+  const keyHash = row.key_hash;
+  const gl = generalLimits(row, env);
   const w = windows();
   const perMin = intVar(env.RATE_PER_MINUTE, 20);
   const perDay = intVar(env.QUOTA_PER_DAY, 500);
@@ -77,8 +100,8 @@ export async function usage(db, keyHash, env) {
     minute: { used: Math.min(perMin, await peek(db, `ask:m:${keyHash}:${w.minute}`)), limit: perMin },
     day: { used: Math.min(perDay, await peek(db, `ask:d:${keyHash}:${w.day}`)), limit: perDay },
     general_day: {
-      used: Math.min(intVar(env.GENERAL_PER_DAY, 50), await peek(db, `gen:d:${keyHash}:${w.day}`)),
-      limit: intVar(env.GENERAL_PER_DAY, 50),
+      used: Math.min(gl.perKey, await peek(db, `gen:d:${keyHash}:${w.day}`)),
+      limit: gl.perKey,
     },
   };
 }
@@ -88,20 +111,20 @@ export async function cleanup(db) {
 }
 
 // General (LLM) answers cost Workers AI usage, so they get their own daily caps:
-// per key, and across all keys (keys are free to mint). Never throws; the ask still succeeds.
-export async function reserveGeneral(db, keyHash, env) {
-  const perKey = intVar(env.GENERAL_PER_DAY, 50);
-  const global = intVar(env.GENERAL_GLOBAL_PER_DAY, 2000);
+// per key, and per pool across keys (public keys are free to mint; priority keys have
+// their own pool). Never throws; the ask still succeeds.
+export async function reserveGeneral(db, row, env, cost = 1) {
+  const { pool, perKey, global } = generalLimits(row, env);
   const w = windows();
-  const kBucket = `gen:d:${keyHash}:${w.day}`;
-  const gBucket = `gen:all:${w.day}`;
-  if ((await hit(db, kBucket, 2 * 86400)) > perKey) {
-    await undo(db, kBucket);
+  const kBucket = `gen:d:${row.key_hash}:${w.day}`;
+  const gBucket = `gen:${pool}:${w.day}`;
+  if ((await hit(db, kBucket, 2 * 86400, cost)) > perKey) {
+    await undo(db, kBucket, cost);
     return { ok: false, reason: 'general_quota_exceeded' };
   }
-  if ((await hit(db, gBucket, 2 * 86400)) > global) {
-    await undo(db, gBucket);
-    await undo(db, kBucket);
+  if ((await hit(db, gBucket, 2 * 86400, cost)) > global) {
+    await undo(db, gBucket, cost);
+    await undo(db, kBucket, cost);
     return { ok: false, reason: 'service_general_quota_exceeded' };
   }
   return { ok: true };

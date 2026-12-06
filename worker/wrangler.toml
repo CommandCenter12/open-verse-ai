@@ -8,14 +8,20 @@ ALLOWED_ORIGINS = "https://commandcenter12.github.io,http://localhost:8080,http:
 REPO_URL = "https://github.com/CommandCenter12/open-verse-ai"
 RATE_PER_MINUTE = "20"
 QUOTA_PER_DAY = "500"
-KEYS_PER_IP_DAY = "20"
+KEYS_PER_IP_DAY = "3"
 # General (non-docs) answers via Workers AI. Set GENERAL_ENABLED = "false" to turn off.
 GENERAL_ENABLED = "true"
 AI_MODEL = "@cf/qwen/qwen3.8-27b"  # Alibaba Qwen (open weights): main model
 # Fallbacks follow MODEL_ORDER in src/general.js (Gemma 4 → Llama 4 → Llama 3.3 → Mistral).
 # Set AI_FALLBACK_MODEL = "none" to disable fallbacks.
-GENERAL_PER_DAY = "50"           # per key, per UTC day
-GENERAL_GLOBAL_PER_DAY = "2000"  # all keys combined: caps your Workers AI bill
+GENERAL_PER_DAY = "20"           # per public key, per UTC day
+GENERAL_GLOBAL_PER_DAY = "300"   # all public keys combined: caps what free keys can use
+GENERAL_PLUS_COST = "4"          # "plus" runs 3 models + a combine step, so it counts as 4
+# Priority keys (owner keys, and any key whose SHA-256 hash is in the PRIORITY_KEY_HASHES
+# secret, e.g. the trading bot) use their own pool, so public keys can't drain it.
+# Set with: npx wrangler secret put PRIORITY_KEY_HASHES   (comma-separated hex hashes)
+GENERAL_PRIORITY_PER_DAY = "400"         # per priority key, per UTC day
+GENERAL_PRIORITY_GLOBAL_PER_DAY = "2000" # all priority keys combined
 # Server-side passkey sign-in (/v1/passkeys/*). Off: the site now uses the local
 # lock screen (site/assets/lock.js) instead. To re-enable, list the page origins here.
 PASSKEY_ORIGINS = ""

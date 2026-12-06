@@ -20,9 +20,9 @@ function notAnswered(question, extra = {}) {
   return { answered: false, mode: 'none', question, answer: null, message: NO_DOCS_MESSAGE, confidence: 'none', sources: [], nearest_topics: [], ...extra };
 }
 
-// reserveGeneral(): Promise<{ ok: true } | { ok: false, reason: string }> – consumes general quota.
+// reserveGeneral(cost): Promise<{ ok: true } | { ok: false, reason: string }> – consumes general quota.
 // loadMemory(): Promise<{ profile, chunks }> – owner keys only; null for everyone else.
-export async function resolveAsk({ index, question, topK, sourcesOnly, env, reserveGeneral, loadMemory = null, where = null, model = 'auto', style = 'simple', history = [], attachments = [], log = console }) {
+export async function resolveAsk({ index, question, topK, sourcesOnly, env, reserveGeneral, generalCost = 1, loadMemory = null, where = null, model = 'auto', style = 'simple', history = [], attachments = [], log = console }) {
   const math = tryMath(question);
   if (math) {
     if (math.error) {
@@ -49,7 +49,7 @@ export async function resolveAsk({ index, question, topK, sourcesOnly, env, rese
   if (docs.answered) {
     // Docs answers are exact sentences; rewrite them for a 9th grader unless style is "original".
     if (style !== 'simple' || !aiConfigured(env)) return { ...docs, style: 'original' };
-    const reserved = await reserveGeneral();
+    const reserved = await reserveGeneral(1);
     if (!reserved.ok) return { ...docs, style: 'original', simplify_skipped: reserved.reason };
     const s = await simplify(env, question, docs.answer);
     if (!s.ok) return { ...docs, style: 'original', simplify_skipped: s.reason };
@@ -65,7 +65,7 @@ export async function resolveAsk({ index, question, topK, sourcesOnly, env, rese
     return { ...docs, general_unavailable: why };
   }
 
-  const reserved = await reserveGeneral();
+  const reserved = await reserveGeneral(generalCost);
   if (!reserved.ok) return { ...docs, general_unavailable: reserved.reason };
 
   const memory = loadMemory ? await loadMemory() : null;

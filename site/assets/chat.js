@@ -178,9 +178,23 @@
   const thread = $('#thread');
   const main = $('.main');
   function setEmpty(on) { main.classList.toggle('empty', on); }
+  // Model output can be steered by text in attached files or memory. Anything that loads a URL by
+  // itself (images, media, frames, forms) could leak private data in that URL, so only plain
+  // formatting and links survive; links show their real address and open only on a click.
+  const SANITIZE = {
+    USE_PROFILES: { html: true },
+    FORBID_TAGS: ['img', 'picture', 'source', 'video', 'audio', 'track', 'iframe', 'frame', 'object', 'embed', 'form', 'input', 'button', 'style', 'link', 'meta', 'base'],
+    FORBID_ATTR: ['style', 'srcset', 'background', 'poster', 'formaction', 'ping'],
+    ALLOWED_URI_REGEXP: /^(?:https?:|mailto:|#)/i,
+  };
+  if (window.DOMPurify && window.DOMPurify.addHook) {
+    window.DOMPurify.addHook('afterSanitizeAttributes', (node) => {
+      if (node.tagName === 'A' && node.getAttribute('href')) node.setAttribute('title', node.getAttribute('href'));
+    });
+  }
   function renderMarkdown(container, text) {
     const html = window.marked ? window.marked.parse(String(text || ''), { breaks: true, gfm: true }) : null;
-    if (html && window.DOMPurify) container.innerHTML = window.DOMPurify.sanitize(html, { USE_PROFILES: { html: true } });
+    if (html && window.DOMPurify) container.innerHTML = window.DOMPurify.sanitize(html, SANITIZE);
     else container.textContent = String(text || '');
     container.querySelectorAll('a').forEach((a) => { a.target = '_blank'; a.rel = 'noopener noreferrer'; });
     container.querySelectorAll('pre').forEach((pre) => {
@@ -314,6 +328,10 @@
     input.value = ''; autosize();
     send(text);
   });
+  // Your name is kept only in this browser (never in the public repo):
+  // localStorage.setItem('ova.name', JSON.stringify('Your name'))
+  { const name = String(lsGet('ova.name', '') || '').trim().slice(0, 40);
+    if (name) { $('#hello-title').textContent = `What's up, ${name}?`; $('#avatar').textContent = name[0].toUpperCase(); $('#avatar').title = name; } }
   $('#model').value = lsGet(LS.model, 'auto');
   $('#model').addEventListener('change', () => lsSet(LS.model, $('#model').value));
   $('#use-memory').checked = lsGet(LS.memory, true);

@@ -1,10 +1,12 @@
 // Open Verse Ai lock screen (same model as Command Center).
-// - The owner key is encrypted with AES-GCM; the key comes from your 8-digit PIN via
+// - The owner key is encrypted with AES-GCM; the key comes from your passcode via
 //   PBKDF2-SHA256 (600,000 rounds). The encrypted blob lives ONLY in this browser
 //   (localStorage) and is never published, so the PIN can't be brute-forced from the web.
 // - Touch ID / Face ID wraps the same owner key with a passkey PRF secret (or, if the
 //   browser lacks PRF, a non-extractable key kept in this browser's IndexedDB).
-// - Unlocked state lives in this tab only and auto-locks after 5 minutes idle.
+// - The unlocked key lives only in this page's memory (never in sessionStorage/localStorage),
+//   so each page load asks again, and it auto-locks after 5 minutes idle. This site shares its
+//   origin with other GitHub Pages sites of the same account, which can read web storage.
 (() => {
   const ITER = 600000;
   const IDLE_MS = 5 * 60 * 1000;
@@ -20,8 +22,8 @@
   const rand = (n) => crypto.getRandomValues(new Uint8Array(n));
   const lsGet = (k) => { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch { return null; } };
   const lsSet = (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, JSON.stringify(v)); } catch { /* ignore */ } };
-  const ssGet = () => { try { return JSON.parse(sessionStorage.getItem(SS) || 'null'); } catch { return null; } };
-  const ssSet = (v) => { try { v == null ? sessionStorage.removeItem(SS) : sessionStorage.setItem(SS, JSON.stringify(v)); } catch { /* ignore */ } };
+  // Older versions kept the unlocked key in sessionStorage; this only ever clears it.
+  const ssClear = () => { try { sessionStorage.removeItem(SS); } catch { /* ignore */ } };
 
   // ---------- crypto ----------
   async function pinKey(pin, salt, iter = ITER) {
@@ -184,7 +186,6 @@
   const listeners = [];
   function startSession(key) {
     ownerKey = key;
-    ssSet({ key, at: Date.now() });
     lsSet(LS.fails, null);
     document.documentElement.classList.remove('ova-locked');
     const ov = $('#ova-lock');
@@ -195,7 +196,6 @@
   }
   function lock() {
     ownerKey = null;
-    ssSet(null);
     clearTimeout(idleTimer);
     document.documentElement.classList.add('ova-locked');
     render();
@@ -204,7 +204,6 @@
     if (!ownerKey) return;
     clearTimeout(idleTimer);
     idleTimer = setTimeout(lock, IDLE_MS);
-    const s = ssGet(); if (s) ssSet({ ...s, at: Date.now() });
   }
   ['pointerdown', 'keydown', 'scroll', 'touchstart'].forEach((ev) => addEventListener(ev, bumpIdle, { passive: true }));
 
@@ -226,7 +225,11 @@
   setInterval(tick, 15000);
   const hint = (msg, kind = '') => { const h = $('#ova-hint'); if (h) { h.textContent = msg; h.className = 'ova-hint ' + kind; } };
   const shake = () => { const c = $('.ova-card'); if (c) { c.classList.remove('ova-shake'); void c.offsetWidth; c.classList.add('ova-shake'); } };
-  const digits = (el) => el.addEventListener('input', () => { el.value = el.value.replace(/\D/g, '').slice(0, 8); });
+  // Passcode: new setups need at least 12 characters (a short phrase works well); 8-digit PINs
+  // from older setups still unlock. An 8-digit PIN can be guessed offline in hours if the
+  // encrypted vault is ever copied, a 12+ character passcode can't.
+  const MIN_NEW = 12, MIN_OLD = 8, MAX_LEN = 64;
+  const digits = (el) => el.addEventListener('input', () => { if (el.value.length > MAX_LEN) el.value = el.value.slice(0, MAX_LEN); });
 
   function render() {
     const ov = overlay();
@@ -235,8 +238,8 @@
     const bio = lsGet(LS.bio);
     const twoStep = vault.v === 2;
     ov.innerHTML = `<div class="ova-card">${header(twoStep ? 'Private portal · two-step' : 'Private portal')}
-      <label class="ova-label" for="ova-pin">${twoStep ? 'Step 1: enter your 8-digit PIN' : 'Enter your 8-digit PIN'}</label>
-      <input id="ova-pin" class="ova-input" type="password" inputmode="numeric" autocomplete="off" maxlength="8" aria-label="PIN">
+      <label class="ova-label" for="ova-pin">${twoStep ? 'Step 1: enter your passcode' : 'Enter your passcode'}</label>
+      <input id="ova-pin" class="ova-input text" type="password" autocomplete="off" maxlength="64" aria-label="Passcode">
       <button type="button" class="ova-btn" id="ova-unlock">${twoStep ? 'Step 2: Touch ID' : 'Unlock'}</button>
       <div class="ova-or" id="ova-or" hidden><span>or</span></div>
       <button type="button" class="ova-btn ghost" id="ova-bio" hidden>
@@ -251,19 +254,18 @@
     const go = async () => {
       const left = waitLeft();
       if (left) { hint(`Too many wrong PINs. Try again in ${left}s.`, 'err'); return; }
-      if (pin.value.length !== 8) { hint('Enter all 8 digits.', 'err'); shake(); return; }
+      if (pin.value.length < MIN_OLD) { hint('Enter your passcode.', 'err'); shake(); return; }
       const b = $('#ova-unlock'); b.disabled = true; hint(twoStep ? 'Now touch the sensor…' : 'Unlocking…');
       try { startSession(await openVault(pin.value)); }
       catch (e) {
         if (twoStep && e.name === 'NotAllowedError') { hint('Touch ID was cancelled. Both steps are needed to unlock.', 'err'); }
         else if (e.name === 'NoPrfError') { hint(e.message, 'err'); }
-        else { recordFail(); pin.value = ''; shake(); const l = waitLeft(); hint((twoStep ? 'PIN or fingerprint didn\'t match.' : 'Wrong PIN.') + (l ? ` Wait ${l}s.` : ''), 'err'); pin.focus(); }
+        else { recordFail(); pin.value = ''; shake(); const l = waitLeft(); hint((twoStep ? 'Passcode or fingerprint didn\'t match.' : 'Wrong passcode.') + (l ? ` Wait ${l}s.` : ''), 'err'); pin.focus(); }
       }
       finally { b.disabled = false; }
     };
     $('#ova-unlock').onclick = go;
     pin.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
-    pin.addEventListener('input', () => { if (pin.value.length === 8) go(); });
     if (!twoStep && bio && !bio.pending && bio.ct) {
       bioAvailable().then((ok) => { if (!ok) return; $('#ova-bio').hidden = false; $('#ova-or').hidden = false; });
       $('#ova-bio').onclick = async () => {
@@ -278,7 +280,7 @@
     }
     $('#ova-forget').onclick = () => {
       if (!confirm('Remove the saved key and Touch ID from this browser? You will need your owner key to set it up again.')) return;
-      lsSet(LS.vault, null); lsSet(LS.bio, null); lsSet(LS.twostep, null); lsSet(LS.fails, null); ssSet(null); render();
+      lsSet(LS.vault, null); lsSet(LS.bio, null); lsSet(LS.twostep, null); lsSet(LS.fails, null); render();
     };
     setTimeout(() => pin.focus(), 50);
   }
@@ -288,10 +290,10 @@
       <p class="ova-sub" style="margin:0">Paste your owner key once. It is encrypted with your PIN and stored only in this browser, never on the website.</p>
       <label class="ova-label" for="ova-key">Owner key</label>
       <input id="ova-key" class="ova-input text" type="password" autocomplete="off" spellcheck="false" placeholder="ova_…">
-      <label class="ova-label" for="ova-pin1">Choose an 8-digit PIN</label>
-      <input id="ova-pin1" class="ova-input" type="password" inputmode="numeric" autocomplete="new-password" maxlength="8">
-      <label class="ova-label" for="ova-pin2">Repeat PIN</label>
-      <input id="ova-pin2" class="ova-input" type="password" inputmode="numeric" autocomplete="new-password" maxlength="8">
+      <label class="ova-label" for="ova-pin1">Choose a passcode (at least 12 characters)</label>
+      <input id="ova-pin1" class="ova-input text" type="password" autocomplete="new-password" maxlength="64">
+      <label class="ova-label" for="ova-pin2">Repeat passcode</label>
+      <input id="ova-pin2" class="ova-input text" type="password" autocomplete="new-password" maxlength="64">
       <button type="button" class="ova-btn" id="ova-save">Encrypt and lock</button>
       <div class="ova-hint" id="ova-hint" aria-live="polite"></div>
     </div>`;
@@ -300,8 +302,8 @@
     $('#ova-save').onclick = async () => {
       const key = $('#ova-key').value.trim(); const p1 = $('#ova-pin1').value; const p2 = $('#ova-pin2').value;
       if (!KEY_RE.test(key)) return hint('That doesn\'t look like an Open Verse Ai key (ova_ + 43 characters).', 'err');
-      if (p1.length !== 8) return hint('The PIN must be 8 digits.', 'err');
-      if (p1 !== p2) return hint('The PINs don\'t match.', 'err');
+      if (p1.length < MIN_NEW) return hint(`Use at least ${MIN_NEW} characters. A short phrase works well.`, 'err');
+      if (p1 !== p2) return hint('The passcodes don\'t match.', 'err');
       const b = $('#ova-save'); b.disabled = true; hint('Checking key…');
       try {
         const api = window.OVA_CONFIG.API_BASE.replace(/\/$/, '');
@@ -370,15 +372,15 @@
       d.id = 'ova-lock'; d.className = 'ova-ask'; d.setAttribute('role', 'dialog'); d.setAttribute('aria-modal', 'true');
       d.style.background = 'rgba(0,0,0,.45)';
       d.innerHTML = `<div class="ova-card"><div class="ova-title" style="font-size:17px">${title}</div>
-        <input class="ova-input" type="password" inputmode="numeric" autocomplete="off" maxlength="8" aria-label="PIN">
+        <input class="ova-input text" type="password" autocomplete="off" maxlength="64" aria-label="Passcode">
         <button type="button" class="ova-btn">Continue</button>
         <button type="button" class="ova-link">Cancel</button></div>`;
       const existing = $('#ova-lock'); if (existing) existing.id = 'ova-lock-hidden';
       document.body.append(d);
       const input = d.querySelector('input'); digits(input);
       const done = (v) => { d.remove(); const h = $('#ova-lock-hidden'); if (h) h.id = 'ova-lock'; resolve(v); };
-      d.querySelector('.ova-btn').onclick = () => { if (input.value.length === 8) done(input.value); else input.focus(); };
-      input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && input.value.length === 8) done(input.value); if (e.key === 'Escape') done(null); });
+      d.querySelector('.ova-btn').onclick = () => { if (input.value.length >= MIN_OLD) done(input.value); else input.focus(); };
+      input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && input.value.length >= MIN_OLD) done(input.value); if (e.key === 'Escape') done(null); });
       d.querySelector('.ova-link').onclick = () => done(null);
       setTimeout(() => input.focus(), 30);
     });
@@ -387,9 +389,8 @@
   window.OVA = { key: () => ownerKey, lock, onUnlock: (fn) => { listeners.push(fn); if (ownerKey) fn(ownerKey); } };
 
   function boot() {
-    const s = ssGet();
-    const fresh = s && s.key && Date.now() - (s.at || 0) < IDLE_MS && lsGet(LS.vault);
-    if (fresh) startSession(s.key); else { ssSet(null); render(); }
+    ssClear();
+    render();
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
 })();
