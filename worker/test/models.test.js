@@ -48,32 +48,34 @@ test('calculator errors are passed to the model, not hidden', async () => {
   assert.equal(r.confidence, 'unverified');
 });
 
-test('falls back in tested order (Qwen → Gemma → Llama 4) and says so', async () => {
+test('falls back to one backup model only on error, and says so', async () => {
   const models = [];
-  const AI = { run: async (model) => { models.push(model); if (!model.includes('llama-4')) throw new Error('capacity'); return { response: 'Paris is the capital of France.' }; } };
+  const AI = { run: async (model) => { models.push(model); if (!model.includes('qwen')) throw new Error('capacity'); return qwenText('Paris is the capital of France.'); } };
   const r = await ask(AI, 'What is the capital of France?');
-  assert.deepEqual(models, ['@cf/qwen/qwen3.8-27b', '@cf/google/gemma-4-26b-a4b-it', '@cf/meta/llama-4-scout-17b-16e-instruct']);
-  assert.equal(r.model, 'llama-4-scout-17b-16e-instruct');
-  assert.equal(r.fallback_from, 'qwen3.8-27b');
-  assert.equal(r.fallback_reason, 'qwen3.8-27b: error; gemma-4-26b-a4b-it: error');
+  assert.deepEqual(models, ['@cf/meta/llama-4-scout-17b-16e-instruct', '@cf/qwen/qwen3.8-27b']);
+  assert.equal(r.model, 'qwen3.8-27b');
+  assert.equal(r.fallback_from, 'llama-4-scout-17b-16e-instruct');
+  assert.match(r.fallback_reason, /^llama-4-scout-17b-16e-instruct: /);
 });
 
-test('at most 3 models are tried, then a clear failure', async () => {
+test('at most 2 models are tried, then a clear failure', async () => {
   const models = [];
   const AI = { run: async (model) => { models.push(model); throw new Error('down'); } };
   const r = await ask(AI, 'What is the capital of France?');
-  assert.equal(models.length, 3);
+  assert.equal(models.length, 2);
   assert.equal(r.answered, false);
   assert.equal(r.general_unavailable, 'error');
 });
 
 test('a chosen model goes first; AI_FALLBACK_MODEL none disables fallbacks', async () => {
   const { modelChain } = await import('../src/general.js');
-  assert.deepEqual(modelChain({}, 'gemma'), ['@cf/google/gemma-4-26b-a4b-it', '@cf/qwen/qwen3.8-27b', '@cf/meta/llama-4-scout-17b-16e-instruct']);
+  assert.deepEqual(modelChain({}, 'gemma'), ['@cf/google/gemma-4-26b-a4b-it', '@cf/qwen/qwen3.8-27b']);
   assert.deepEqual(modelChain({}, 'mistral')[0], '@cf/mistralai/mistral-small-3.1-24b-instruct');
-  assert.deepEqual(modelChain({ AI_FALLBACK_MODEL: 'none' }, 'auto'), ['@cf/qwen/qwen3.8-27b']);
+  assert.deepEqual(modelChain({ AI_FALLBACK_MODEL: 'none' }, 'auto', 'What is 2 times 3 then times 4?'), ['@cf/qwen/qwen3.8-27b']);
+  assert.deepEqual(modelChain({ AI_FALLBACK_MODEL: 'none' }, 'auto', 'Who wrote Hamlet?'), ['@cf/meta/llama-4-scout-17b-16e-instruct']);
   const { validateQuestion } = await import('../src/qa.js');
   assert.equal(validateQuestion({ question: 'hello there', model: 'llama4' }).model, 'llama4');
+  assert.equal(validateQuestion({ question: 'hello there', model: 'plus' }).model, 'plus');
   assert.throws(() => validateQuestion({ question: 'hello there', model: 'gpt-5' }), { code: 'invalid_model' });
 });
 
@@ -118,7 +120,7 @@ test('Gemma gets reasoning_effort low; other models are unchanged', async () => 
   const AI = { run: async (model, input) => { seen.push([model, input.reasoning_effort]); return { choices: [{ message: { content: 'Paris.' } }] }; } };
   await ask(AI, 'What is the capital of France?', {});
   await resolveAsk({ index: INDEX, question: 'What is the capital of France?', topK: 3, sourcesOnly: false, model: 'gemma', log: { error() {} }, env: { REPO_URL: 'x', AI }, reserveGeneral: async () => ({ ok: true }) });
-  assert.deepEqual(seen, [['@cf/qwen/qwen3.8-27b', undefined], ['@cf/google/gemma-4-26b-a4b-it', 'low']]);
+  assert.deepEqual(seen, [['@cf/meta/llama-4-scout-17b-16e-instruct', undefined], ['@cf/google/gemma-4-26b-a4b-it', 'low']]);
 });
 
 test('daily Workers AI limit (4006) → clear message, stops after the first model', async () => {

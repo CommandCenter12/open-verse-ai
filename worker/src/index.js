@@ -5,6 +5,7 @@ import { enforceAsk, usage, hit, intVar, windows, cleanup, reserveGeneral, gener
 import { validateQuestion } from './qa.js';
 import { resolveAsk } from './ask.js';
 import { aiConfigured, DEFAULT_MODEL, MODELS, MODEL_ORDER, modelChain, PLUS } from './general.js';
+import { NEMOTRON, nemotronConfigured, nemotronModel } from './nemotron.js';
 import { loadMemory } from './memory.js';
 import { handleChats, chatHistory, saveExchange, folderMemory } from './chats.js';
 import { parseCommand, handleCommand, shouldLearn, saveConversation, pruneLearned, LEARNED_SOURCE } from './learn.js';
@@ -33,6 +34,7 @@ async function route(request, env, ctx) {
       service: 'open-verse-ai',
       index: { chunks: INDEX.N, built_at: INDEX.builtAt },
       general: { enabled: aiConfigured(env), model: env.AI_MODEL || DEFAULT_MODEL },
+      nemotron: { enabled: nemotronConfigured(env) },
     });
   }
 
@@ -41,8 +43,10 @@ async function route(request, env, ctx) {
     return json({
       default: 'auto',
       auto_order: modelChain(env, 'auto'),
+      auto_routing: env.AI_MODEL ? `always ${env.AI_MODEL}` : 'One model per question: Qwen for math, calculations and reasoning; Llama 4 Scout for everything else. A second model is tried only if the first errors.',
       models: MODEL_ORDER.map((k) => ({ key: k, ...MODELS[k] })),
       combined: { key: PLUS.key, name: PLUS.name, members: PLUS.members, note: PLUS.note },
+      nemotron: { ...NEMOTRON, id: nemotronModel(env), available: nemotronConfigured(env) },
     });
   }
 
@@ -132,6 +136,8 @@ async function route(request, env, ctx) {
       model,
       style,
       attachments,
+      // The trading bot keeps today's Workers AI behaviour unless it asks for model "nemotron".
+      autoNemotron: !/trading[-_\s]?bot/i.test(row.label || ''),
       // Personal memory is only ever read for owner keys.
       loadMemory: row.scope === 'owner' && useMemory
         ? async () => {

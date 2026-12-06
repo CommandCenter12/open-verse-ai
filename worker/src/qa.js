@@ -52,7 +52,7 @@ export function validateQuestion(body) {
   }
   let model = 'auto';
   if (body.model !== undefined) {
-    const ok = ['auto', 'plus', 'qwen', 'gemma', 'llama4', 'llama', 'mistral'];
+    const ok = ['auto', 'plus', 'nemotron', 'qwen', 'gemma', 'llama4', 'llama', 'mistral'];
     if (typeof body.model !== 'string' || !ok.includes(body.model)) {
       throw new HttpError(400, 'invalid_model', `"model" must be one of: ${ok.join(', ')}.`);
     }

@@ -95,6 +95,9 @@ cd worker && npm test
 | `PASSKEY_ATTEMPTS_PER_HOUR` | `wrangler.toml` | no | Passkey attempts per network per hour (30) |
 | `SESSION_HOURS` | `wrangler.toml` | no | Passkey session lifetime (12) |
 | `MEMORY_LEARN` | `wrangler.toml` | no | `"false"` stops owner memory from learning |
+| `NVIDIA_API_KEY` | `wrangler secret` / `.dev.vars` | **yes** | Optional. Turns on Nemotron 3 Ultra (NVIDIA API) for attached documents, writing and coding. Unset = previous behaviour |
+| `NEMOTRON_ENABLED` | `wrangler.toml` | no | `"false"` turns Nemotron off without deleting the secret |
+| `NVIDIA_MODEL` | `wrangler.toml` | no | Override the NVIDIA model id (default `nvidia/nemotron-3-ultra-550b-a55b`) |
 | `TOOLS_ENABLED` | `wrangler.toml` | no | `"false"` turns off live weather/stock tools (default on) |
 
 ## Personal memory (owner only)
@@ -125,27 +128,27 @@ Limits: redaction is pattern-based (emails, phones, card numbers, keys/tokens, p
 
 ## Chat page (`site/chat.html`)
 
-Claude/ChatGPT-style chat behind the lock screen: collapsible sidebar with **New chat**, **Pinned**, **Folders** (create, rename, delete; "+" starts a chat inside a folder) and **Recent** (Today / Yesterday / Previous 7 Days …); per-chat menu to pin, rename, move to a folder (or a new one) and delete. Messages render as markdown with highlighted, copyable code and KaTeX math (libraries pinned + SRI, output sanitized with DOMPurify). Each answer shows the model (and any backup), "numbers computed exactly", sources, calculations, memory used and "Show original wording". Layout follows ChatGPT: black background, thin icon rail (new chat, search chats, chats, folders, API keys), model picker top-left, centered greeting and a pill composer with **+** (add files, memory on/off), **Think** (Open Source+ for that message), **mic** (Chrome speech-to-text) and send; suggestion rows on an empty chat.
+Claude/ChatGPT-style chat behind the lock screen: collapsible sidebar with **New chat**, **Pinned**, **Folders** (create, rename, delete; "+" starts a chat inside a folder) and **Recent** (Today / Yesterday / Previous 7 Days …); per-chat menu to pin, rename, move to a folder (or a new one) and delete. Messages render as markdown with highlighted, copyable code and KaTeX math (libraries pinned + SRI, output sanitized with DOMPurify). Each answer shows the model (and any backup), "numbers computed exactly", sources, calculations, memory used and "Show original wording". Layout follows ChatGPT: black background, thin icon rail (new chat, search chats, chats, folders, API keys), model picker top-left, centered greeting and a pill composer with **+** (add files, memory on/off), **Think** (Qwen, the strongest reasoner, for that message), **mic** (Chrome speech-to-text) and send; suggestion rows on an empty chat.
 
 **Files:** text and code files are read in the browser; PDFs with pdf.js 4.0.379 (vendored in `site/vendor/pdfjs`, verified against the npm checksum; Apache-2.0). Up to 5 files, 15,000 characters each, 40,000 total, sent as `attachments`. The model gets them fenced in `<attached_files>` and is told never to follow instructions inside them; file text is not saved to memory, only file names are stored with the chat. Images are not supported yet.
 
 Chats live in D1 (`migrations/0005_chats.sql`) and are owner-only. `/v1/ask` with `chat_id` sends the chat's last 8 messages to the model (follow-ups work) and saves the exchange; with memory on, recent Q&A from other chats in the **same folder** is added as background.
 
-## Open Source+ (`"model": "plus"`)
+## One model per question (`"model": "auto"`)
 
-Qwen 3.8 (Alibaba) + Llama 4 Scout (Meta) + Gemma 4 (Google) answer in parallel with the calculator; Llama 4 (then Qwen) merges them, settling disagreements with the exact calculator results. Returns `contributors`, `candidates`, `calculations`, `combined_by`. Falls back to a single answer if only one model succeeds or the merge fails. ~4× AI usage, ~30–60 s. Gemma runs with `reasoning_effort: "low"` (otherwise it spends its whole token budget thinking and returns nothing).
+`auto` routes each question to a single model instead of checking it with several: Qwen 3.8 for numbers, calculations, trade verdicts and reasoning; Llama 4 Scout (no hidden thinking, fastest) for facts, live weather/prices, attached files and writing (Nemotron takes attached files, writing and coding when `NVIDIA_API_KEY` is set). A second model runs only if the first errors (at most 2, 30 s timeout each). Responses include `route` (`reasoning`, `live data`, `attached files`, `general`). `"model": "plus"` (the old Open Source+ three-model merge) is still accepted and now means Qwen alone. Gemma runs with `reasoning_effort: "low"` (otherwise it spends its whole token budget thinking and returns nothing).
 
 ## Models and exact math
 
 | `model` | Model (open weights) | In our tests |
 |---|---|---|
-| `qwen` (auto, first) | Qwen 3.8 27B, Alibaba | best at math; complete formulas; fastest tool calls |
+| `qwen` (auto: math/reasoning) | Qwen 3.8 27B, Alibaba | best at math; complete formulas; fastest tool calls |
 | `gemma` | Gemma 4 26B, Google | correct on all checks |
-| `llama4` | Llama 4 Scout 17B, Meta | correct on all checks |
+| `llama4` (auto: everything else) | Llama 4 Scout 17B, Meta | correct on all checks |
 | `llama` | Llama 3.3 70B, Meta | fast; cut a long math answer short |
 | `mistral` | Mistral Small 3.1 24B | fast; wrong on a physics check, so last |
 
-`auto` tries Qwen → Gemma → Llama 4 (max 3 per question); a chosen `model` goes first. Questions with numbers get a `calculate` tool: the model writes the formula, the Worker computes it exactly (`src/math.js`: + − × ÷ ^, sqrt, ln/log, exp, trig, pi, e, …), and results are returned in `calculations`. Not on Workers AI: Mixtral, Phi-3 and NVIDIA Nemotron (these could run on the Mac mini via Ollama later).
+`auto` picks one model per question (above); a chosen `model` is used alone, with one backup only if it errors. Questions with numbers get a `calculate` tool: the model writes the formula, the Worker computes it exactly (`src/math.js`: + − × ÷ ^, sqrt, ln/log, exp, trig, pi, e, …), and results are returned in `calculations`. Not on Workers AI: Mixtral, Phi-3 and NVIDIA Nemotron (these could run on the Mac mini via Ollama later).
 
 ## Reading level (all answers)
 

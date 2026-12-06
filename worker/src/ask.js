@@ -1,7 +1,7 @@
 // Decides how /v1/ask answers a question, in this order:
 //   1. math     exact arithmetic ("1+1" -> "2"), no model involved
 //   2. docs     knowledge-base retrieval with citations
-//   3. general  Llama on Workers AI, only if docs had nothing, the caller allowed it,
+//   3. general  Workers AI models (Nemotron on NVIDIA's API first for documents, writing, coding), only if docs had nothing, the caller allowed it,
 //               the question isn't about Open Verse Ai itself, and general quota remains.
 //               For owner keys, the profile + top memory chunks are added as background.
 //   4. none     answered:false
@@ -22,7 +22,7 @@ function notAnswered(question, extra = {}) {
 
 // reserveGeneral(cost): Promise<{ ok: true } | { ok: false, reason: string }> – consumes general quota.
 // loadMemory(): Promise<{ profile, chunks }> – owner keys only; null for everyone else.
-export async function resolveAsk({ index, question, topK, sourcesOnly, env, reserveGeneral, generalCost = 1, loadMemory = null, where = null, model = 'auto', style = 'simple', history = [], attachments = [], log = console }) {
+export async function resolveAsk({ index, question, topK, sourcesOnly, env, reserveGeneral, generalCost = 1, loadMemory = null, where = null, model = 'auto', style = 'simple', history = [], attachments = [], autoNemotron = true, log = console }) {
   const math = tryMath(question);
   if (math) {
     if (math.error) {
@@ -71,7 +71,7 @@ export async function resolveAsk({ index, question, topK, sourcesOnly, env, rese
   const memory = loadMemory ? await loadMemory() : null;
   try {
     const extra = style === 'original' ? { styleOverride: 'Write in your normal style.' } : {};
-    return { ...(await generalAnswer(env, question, memory, { where, model, history, attachments, ...extra })), style, nearest_topics: docs.nearest_topics };
+    return { ...(await generalAnswer(env, question, memory, { where, model, history, attachments, autoNemotron, ...extra })), style, nearest_topics: docs.nearest_topics };
   } catch (err) {
     log.error('general answer failed', err && err.message);
     if (err && err.code === 'ai_daily_limit') {

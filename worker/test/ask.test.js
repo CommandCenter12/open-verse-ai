@@ -59,7 +59,7 @@ test('general fallback uses Llama with a labelled, uncited answer', async () => 
   assert.equal(r.confidence, 'unverified');
   assert.deepEqual(r.sources, []);
   assert.match(r.note, /not from the Open Verse Ai knowledge base/);
-  assert.equal(ai.calls[0].model, '@cf/qwen/qwen3.8-27b');
+  assert.equal(ai.calls[0].model, '@cf/meta/llama-4-scout-17b-16e-instruct'); // one fast model for plain facts
   assert.equal(ai.calls[0].input.messages[1].content, 'What is the capital of France?');
   assert.equal(reserved(), 1);
 });
