@@ -1,11 +1,13 @@
 import { TOOL_DEFS, CALC_TOOL, parseToolCalls, runTool, liveIntent, numericIntent } from './tools.js';
+import { NEMOTRON, isNemotron, nemotronConfigured, nemotronIntent, nemotronModel, runNemotron } from './nemotron.js';
 
 // General-knowledge fallback through Cloudflare Workers AI (env.AI).
 // Used only when the knowledge base has no grounded answer, and never for
 // questions about Open Verse Ai itself (so the model can't invent endpoints).
 
-// Qwen (Alibaba, open weights) is the main model: in testing it was more accurate on
-// multi-step number problems. Llama 3.3 takes over automatically if Qwen fails.
+// "auto" sends each question to one model (see routeModel): Qwen for math and reasoning,
+// Llama 4 Scout for everything else, Nemotron for files/writing/coding when it is set up.
+// DEFAULT_MODEL is the reasoning model.
 export const DEFAULT_MODEL = '@cf/qwen/qwen3.8-27b';
 export const DEFAULT_FALLBACK_MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
 
@@ -23,21 +25,24 @@ export const MODEL_ORDER = ['qwen', 'gemma', 'llama4', 'llama', 'mistral'];
 // reasoning and returns no answer (finish_reason "length"); "low" keeps a short think.
 const MODEL_PARAMS = { [MODELS.gemma.id]: { reasoning_effort: 'low' } };
 
-// "Open Source+": Qwen (Alibaba) + Llama 4 (Meta) + Gemma (Google) answer in parallel, then one
-// combine step merges them into a single answer and settles disagreements with the calculator.
-export const PLUS = { key: 'plus', name: 'Open Source+', members: ['qwen', 'llama4', 'gemma'],
-  note: 'Qwen + Llama 4 + Gemma answer together, then their answers are combined and checked. About 4× the AI usage, slower.' };
-const COMBINE_PROMPT = [
-  'You are Open Source+, which combines answers from three open-weight AI models (Qwen by Alibaba, Llama by Meta, Gemma by Google) into ONE best answer.',
-  'Read the question and the candidate answers. Where they agree, state the shared answer. Where they disagree, decide which is correct using the',
-  'CALCULATOR RESULTS (exact) and careful reasoning, and fix any mistakes; never average wrong answers.',
-  'Use only facts supported by the candidates or the calculator; do not add new facts. Keep every correct detail, number and step.',
-  'End with one short line starting "Models:" saying whether the models agreed or which one was corrected.',
-].join(' ');
-const MAX_MODELS_TRIED = 3;
-const TIMEOUT_MS = 45000;
+// "Open Source+" used to ask three or four models and merge their answers: about 4× the AI usage
+// and much slower. It is kept only as an accepted value for old clients and now means
+// "think harder": one answer from the strongest reasoner (Qwen), no merging.
+export const PLUS = { key: 'plus', name: 'Open Source+', members: ['qwen'],
+  note: 'Now a single answer from the strongest reasoning model (Qwen). Models are no longer combined, so answers come back much faster.' };
+// One model answers each question. A second model is tried only if the first one errors
+// (never to double-check a good answer), so a normal answer costs one model call.
+const MAX_MODELS_TRIED = 2;
+const TIMEOUT_MS = 30000;
 const MAX_TOOL_ROUNDS = 3;
 const MAX_ANSWER_CHARS = 2000;
+// Writing, coding and document answers from Nemotron need room for a full draft or program.
+const MAX_LONG_ANSWER_CHARS = 12000;
+const LONG_FORM = {
+  documents: 'The user attached documents: read them carefully and answer fully from them, quoting or citing the file name. Use as many words as the answer needs.',
+  writing: 'The user wants something written or edited: write the complete piece they asked for, ready to use, in the format they asked for. Use as many words as it needs.',
+  coding: 'This is a coding request: give complete, correct, working code in fenced code blocks (```language), then a short explanation. Use as many words as it needs. Point out bugs and edge cases.',
+};
 
 // Every answer is written for a 9th-grade reader without losing any information.
 export const READING_LEVEL =
@@ -101,7 +106,7 @@ export const FINANCE_DISCLAIMER =
   'Educational information only, not financial advice. Open Verse Ai explains methods; it does not recommend buying or selling any security.';
 
 function modelLabel(model) {
-  return model.replace(/^@cf\/[^/]+\//, '');
+  return model.replace(/^@cf\/[^/]+\//, '').replace(/^nvidia\//, '');
 }
 
 export function aiConfigured(env) {
@@ -138,6 +143,7 @@ export function memoryBlock(memory) {
 }
 
 async function runModel(env, model, input, timeoutMs = TIMEOUT_MS) {
+  if (isNemotron(env, model)) return runNemotron(env, input);
   input = { ...input, ...(MODEL_PARAMS[model] || {}) };
   let timer;
   const timeout = new Promise((_, reject) => {
@@ -151,10 +157,11 @@ async function runModel(env, model, input, timeoutMs = TIMEOUT_MS) {
 }
 
 // Workers AI returns { response } for Llama and OpenAI-style { choices } for Qwen.
-export function textOf(out) {
+export function textOf(out, { keepLatex = false } = {}) {
   const raw = typeof out === 'string' ? out
     : out && (out.response ?? out.result?.response ?? out.choices?.[0]?.message?.content ?? out.result?.choices?.[0]?.message?.content);
-  return plainMath(String(raw || '').replace(/<think>[\s\S]*?<\/think>/g, '')).trim();
+  const t = String(raw || '').replace(/<think>[\s\S]*?<\/think>/g, '');
+  return (keepLatex ? t : plainMath(t)).trim(); // code keeps its backslashes
 }
 
 // The portal shows plain text, so turn common LaTeX into readable math.
@@ -228,37 +235,72 @@ const FILES_NOTE = '\nThe user attached files inside <attached_files>. Use them 
 
 // Returns a response object for /v1/ask, or throws on AI failure/timeout.
 // opts.where: caller's approximate location (request.cf) for "what's the weather" with no city.
-// opts.model: 'auto' (default) or a key of MODELS. The chosen model goes first; the rest of
-// MODEL_ORDER follows as fallbacks (at most MAX_MODELS_TRIED models per question).
-export function modelChain(env, choice) {
+// Picks the ONE Workers AI model best suited to a question, so "auto" never runs several models:
+//   - numbers, calculations, trade verdicts, proofs and "explain why" → Qwen (best at multi-step
+//     reasoning and math in our tests; it thinks privately, so it is slower and kept for these)
+//   - everything else (facts, live weather/prices, attached files, writing) → Llama 4 Scout
+//     (correct on all our checks, no hidden thinking, so it answers fastest)
+const REASONING_RE = /\b(verdict|approve|reject|prove|proof|derive|derivation|solve|calculate|compute|step[- ]by[- ]step|explain why|why does|why do|how many|how much|equation|formula|probability|optimi[sz]e|algorithm|code|coding|function|program|script|debug|bug|python|javascript|sql)\b/i;
+export function routeModel(question = '', opts = {}) {
+  const q = String(question || '');
+  if (liveIntent(q)) return { key: 'llama4', reason: 'live data' };
+  if (numericIntent(q) || REASONING_RE.test(q)) return { key: 'qwen', reason: 'reasoning' };
+  if ((opts.attachments || []).length) return { key: 'llama4', reason: 'attached files' };
+  return { key: 'llama4', reason: 'general' };
+}
+
+// opts.model: 'auto' (default), 'plus' (now = Qwen alone) or a key of MODELS. The chosen or
+// routed model goes first; a second model is added only as a backup if the first errors.
+// env.AI_MODEL, when set, overrides routing for "auto".
+export function modelChain(env, choice, question = '', opts = {}) {
   const ids = [];
   const add = (id) => { if (id && !ids.includes(id)) ids.push(id); };
-  if (choice && choice !== 'auto' && MODELS[choice]) add(MODELS[choice].id);
-  add(env.AI_MODEL || DEFAULT_MODEL);
+  if (choice === PLUS.key) add(MODELS.qwen.id);
+  else if (choice && choice !== 'auto' && MODELS[choice]) add(MODELS[choice].id);
+  else add(env.AI_MODEL || MODELS[routeModel(question, opts).key].id);
   if (env.AI_FALLBACK_MODEL === 'none') return ids.slice(0, 1);
   add(env.AI_FALLBACK_MODEL);
   for (const k of MODEL_ORDER) add(MODELS[k].id);
   return ids.slice(0, MAX_MODELS_TRIED);
 }
 
+// Nemotron goes first for attached documents, writing and coding (or when asked for by name),
+// never for live-data questions, and never on its own for the trading bot or verdict requests.
+const VERDICT_RE = /\bVERDICT\b/;
+export function nemotronRoute(env, question, opts = {}) {
+  if (!nemotronConfigured(env)) return null;
+  const intent = nemotronIntent(question, opts.attachments || []);
+  if (opts.model === NEMOTRON.key) return { intent };
+  if (opts.model && opts.model !== 'auto') return null;
+  if (opts.autoNemotron === false || VERDICT_RE.test(question) || liveIntent(question)) return null;
+  return intent ? { intent } : null;
+}
+
 export async function generalAnswer(env, question, memory = null, opts = {}) {
-  if (opts.model === PLUS.key) return openSourcePlus(env, question, memory, opts);
-  const chain = modelChain(env, opts.model);
+  const route = nemotronRoute(env, question, opts);
+  const workersChoice = opts.model === NEMOTRON.key ? 'auto' : opts.model;
+  // One model answers. Nemotron, when routed, gets one Workers AI backup used only if it errors.
+  const chain = route
+    ? [nemotronModel(env), modelChain(env, 'auto', question, opts)[0]]
+    : modelChain(env, workersChoice, question, opts);
+  const routed = (!workersChoice || workersChoice === 'auto') && !env.AI_MODEL ? { route: routeModel(question, opts).reason } : {};
+  const extra = route ? { route: route.intent || 'requested' } : opts.model === NEMOTRON.key ? { nemotron_unavailable: 'not_configured', ...routed } : routed;
   const failures = [];
   for (const model of chain) {
     try {
-      const r = await answerWith(env, model, question, memory, opts);
+      const r = { ...(await answerWith(env, model, question, memory, { ...opts, longForm: isNemotron(env, model) ? route.intent : null })), ...extra };
       return failures.length
         ? { ...r, fallback_from: failures[0].model, fallback_reason: failures.map((f) => `${f.model}: ${f.reason}`).join('; ').slice(0, 200) }
         : r;
     } catch (err) {
       console.error('model failed', modelLabel(model), String((err && err.message) || err).slice(0, 300));
       const reason = failureCode(err);
-      failures.push({ model: modelLabel(model), reason });
-      if (reason === 'daily_limit') break; // the limit is account-wide: other models will fail too
+      failures.push({ model: modelLabel(model), reason, nvidia: isNemotron(env, model) });
+      if (reason === 'daily_limit' && !isNemotron(env, model)) break; // the limit is account-wide: other models will fail too
     }
   }
-  if (failures.every((f) => f.reason === 'daily_limit')) throw aiLimitError(failures);
+  const workersFailures = failures.filter((f) => !f.nvidia); // a Nemotron 429 is not the Workers AI daily limit
+  if (workersFailures.length && workersFailures.every((f) => f.reason === 'daily_limit')) throw aiLimitError(failures);
   throw new Error(`all models failed (${failures.map((f) => f.model).join(', ')})`);
 }
 
@@ -269,7 +311,10 @@ function calcBlock(calcs) {
 }
 
 async function answerWith(env, model, question, memory, opts) {
-  const base = opts.styleOverride ? SYSTEM_PROMPT.replace(READING_LEVEL, opts.styleOverride) : SYSTEM_PROMPT;
+  let base = opts.styleOverride ? SYSTEM_PROMPT.replace(READING_LEVEL, opts.styleOverride) : SYSTEM_PROMPT;
+  const long = opts.longForm && LONG_FORM[opts.longForm] ? opts.longForm : null;
+  if (long) base = base.replace('Answer the user question directly and concisely, in at most 150 words, in plain text.', `Answer the user request directly. ${LONG_FORM[long]}`);
+  const maxChars = long ? MAX_LONG_ANSWER_CHARS : MAX_ANSWER_CHARS;
   const system = base + memoryBlock(memory);
   const intent = liveIntent(question);
   const toolsOn = env.TOOLS_ENABLED !== 'false';
@@ -288,7 +333,7 @@ async function answerWith(env, model, question, memory, opts) {
       messages: [{ role: 'system', content: system + ((opts.attachments || []).length ? FILES_NOTE : '') + (live.length ? liveBlock(live) : '') + calcBlock(calcs) + finalNote }, ...(opts.history || []), { role: 'user', content: userContent(question, opts.attachments) }],
       ...(canCall ? { tools } : {}),
       // Room for models that reason privately before answering (Qwen, Gemma), or they return nothing.
-      max_tokens: 1500,
+      max_tokens: long ? 4096 : 1500,
       temperature: 0.1,
     });
     let calls = canCall ? parseToolCalls(out).filter((c) => tools.some((t) => t.name === c.name)) : [];
@@ -298,7 +343,7 @@ async function answerWith(env, model, question, memory, opts) {
     const seen = new Set(calcs.map((c) => c.expression.replace(/\s+/g, '')));
     calls = calls.filter((c) => c.name !== 'calculate' || !seen.has(String(c.args.expression ?? '').replace(/\s+/g, '').replace(/\*\*/g, '^')));
     if (!calls.length) {
-      answer = textOf(out);
+      answer = textOf(out, { keepLatex: long === 'coding' });
       // Some models (e.g. Gemma) return no text while tools are still on offer: ask once more without tools.
       if (!answer && canCall) { toolsDone = true; continue; }
       break;
@@ -306,7 +351,7 @@ async function answerWith(env, model, question, memory, opts) {
     const results = await Promise.all(calls.map(async (c) => ({ tool: c.name, args: c.args, result: await runTool(c, opts.where) })));
     for (const r of results) (r.tool === 'calculate' ? calcs.push(r.result) : live.push(r));
   }
-  answer = answer.slice(0, MAX_ANSWER_CHARS);
+  answer = answer.slice(0, maxChars);
   if (!answer) throw new Error(`${modelLabel(model)} returned an empty response`);
   const liveOk = live.length > 0 && live.some((r) => !r.result.error);
   const calcOk = calcs.some((c) => !c.error);
@@ -335,7 +380,7 @@ async function answerWith(env, model, question, memory, opts) {
       ? `Worded by ${modelLabel(model)} from live data fetched just now (see live_data). Quotes may be delayed.`
       : calcOk
       ? `Worked out by ${modelLabel(model)}; every number was computed exactly by the calculator (see calculations). Check the setup of the problem.`
-      : `General answer generated by ${modelLabel(model)} on Cloudflare Workers AI. It is not from the Open Verse Ai knowledge base, has no citations and may contain errors. Verify anything important.`,
+      : `General answer generated by ${modelLabel(model)} on ${isNemotron(env, model) ? 'NVIDIA\'s API' : 'Cloudflare Workers AI'}. It is not from the Open Verse Ai knowledge base, has no citations and may contain errors. Verify anything important.`,
     ...(FINANCE_RE.test(question) || isMarket ? { disclaimer: FINANCE_DISCLAIMER } : {}),
     ...(memory
       ? {
@@ -350,67 +395,5 @@ async function answerWith(env, model, question, memory, opts) {
           })),
         }
       : {}),
-  };
-}
-
-// ---------- Open Source+ ----------
-async function openSourcePlus(env, question, memory, opts) {
-  const members = PLUS.members.map((k) => MODELS[k].id);
-  const settled = await Promise.allSettled(members.map((m) => answerWith(env, m, question, memory, opts)));
-  const ok = [];
-  const contributors = settled.map((s, i) => {
-    const label = modelLabel(members[i]);
-    if (s.status === 'fulfilled') { ok.push(s.value); return { model: label, ok: true }; }
-    console.error('Open Source+ member failed', label, String((s.reason && s.reason.message) || s.reason).slice(0, 300));
-    return { model: label, ok: false, error: failureCode(s.reason) };
-  });
-  if (!ok.length) {
-    if (contributors.every((c) => c.error === 'daily_limit')) throw aiLimitError(contributors);
-    throw new Error('Open Source+: all three models failed');
-  }
-  // Every exact calculation any model made, without duplicates.
-  const seen = new Set();
-  const calcs = ok.flatMap((r) => r.calculations || []).filter((c) => { const k = c.expression.replace(/\s+/g, ''); if (seen.has(k)) return false; seen.add(k); return true; });
-  const live = ok.flatMap((r) => r.live_data || []);
-  const base = ok[0];
-  if (ok.length === 1) {
-    return { ...base, model: PLUS.key, contributors, ...(calcs.length ? { calculations: calcs } : {}),
-      note: `Open Source+: only ${modelLabel(members[settled.findIndex((s) => s.status === 'fulfilled')])} answered (the others failed), so this is a single-model answer. ${base.note || ''}`.trim() };
-  }
-  // Trim long candidates so the merge stays fast (three full worked solutions can time out).
-  const candidates = ok.map((r, i) => `ANSWER ${i + 1} (${r.model}):\n${r.answer.length > 1200 ? r.answer.slice(0, 1200) + ' …' : r.answer}`).join('\n\n');
-  const combineSystem = [COMBINE_PROMPT, opts.styleOverride ? opts.styleOverride : READING_LEVEL, calcBlock(calcs), live.length ? liveBlock(live.map((d) => ({ tool: d.tool, result: d.data || { error: d.error } }))) : ''].join('\n');
-  let combined = '';
-  let combiner = null;
-  const combineErrors = [];
-  // Merging is reading + editing, not hard reasoning: Llama 4 first (fast, no hidden thinking), then Qwen.
-  for (const m of [MODELS.llama4.id, MODELS.qwen.id]) {
-    try {
-      const out = await runModel(env, m, {
-        messages: [{ role: 'system', content: combineSystem }, { role: 'user', content: `QUESTION: ${question}\n\n${candidates}` }],
-        max_tokens: 900, temperature: 0.1,
-      }, 60000);
-      combined = textOf(out).slice(0, MAX_ANSWER_CHARS);
-      if (combined) { combiner = modelLabel(m); break; }
-      combineErrors.push(`${modelLabel(m)}: empty`);
-    } catch (err) {
-      console.error('Open Source+ combine failed', modelLabel(m), String((err && err.message) || err).slice(0, 300));
-      combineErrors.push(`${modelLabel(m)}: ${failureCode(err)}`);
-    }
-  }
-  if (!combined) combined = base.answer; // combine step failed: fall back to the first answer
-  const liveOk = live.some((d) => !d.error);
-  return {
-    ...base,
-    answer: combined,
-    model: PLUS.key,
-    combined_by: combiner,
-    ...(combineErrors.length ? { combine_errors: combineErrors } : {}),
-    contributors,
-    candidates: ok.map((r) => ({ model: r.model, answer: r.answer })),
-    ...(calcs.length ? { calculations: calcs } : {}),
-    ...(live.length ? { live_data: live } : {}),
-    confidence: liveOk ? 'live-data' : calcs.some((c) => !c.error) ? 'calculated' : 'unverified',
-    note: `Open Source+ combined answers from ${ok.map((r) => r.model).join(', ')}${combiner ? ` (merged by ${combiner})` : ' (merge step failed; showing one model\'s answer)'}. AI answers can still be wrong; numbers were computed exactly.`,
   };
 }

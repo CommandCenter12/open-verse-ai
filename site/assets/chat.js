@@ -21,7 +21,7 @@
   const MODEL_NAMES = {
     'qwen3.8-27b': 'Qwen 3.8 27B', 'gemma-4-26b-a4b-it': 'Gemma 4 26B', 'llama-4-scout-17b-16e-instruct': 'Llama 4 Scout',
     'llama-3.3-70b-instruct-fp8-fast': 'Llama 3.3 70B', 'mistral-small-3.1-24b-instruct': 'Mistral Small 3.1',
-    plus: 'Open Source+',
+    'nemotron-3-ultra-550b-a55b': 'Nemotron 3 Ultra', plus: 'Open Source+',
   };
   const prettyModel = (m) => MODEL_NAMES[m] || m || '';
 
@@ -297,7 +297,7 @@
         const c = await api('/v1/chats', { method: 'POST', body: state.pendingFolder ? { folder_id: state.pendingFolder } : {} });
         state.activeId = c.id; state.pendingFolder = null;
       }
-      const model = state.think ? 'plus' : $('#model').value;
+      const model = state.think ? 'qwen' : $('#model').value; // Think = the strongest reasoner alone
       const body = { question: text.slice(0, 500), chat_id: state.activeId, use_memory: $('#use-memory').checked, ...(model !== 'auto' ? { model } : {}),
         ...(files.length ? { attachments: files.map((f) => ({ name: f.name, text: f.text })) } : {}) };
       const r = await api('/v1/ask', { method: 'POST', body });
