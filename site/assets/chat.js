@@ -241,8 +241,11 @@
     if (meta.sources && meta.sources.length) toggle(`Sources (${meta.sources.length})`, () => el('div', { class: 'extra' }, el('ol', {}, ...meta.sources.map((s) =>
       el('li', {}, s.url && /^https:\/\//.test(s.url) ? el('a', { href: s.url, target: '_blank', rel: 'noopener noreferrer', text: `${s.title} › ${s.section}` }) : el('span', { text: `${s.title} › ${s.section}` }))))));
     if (meta.calculations && meta.calculations.length) toggle(`Calculations (${meta.calculations.length})`, () => el('div', { class: 'extra' }, ...meta.calculations.map((c) => el('div', { text: `${c.expression} = ${c.error ? 'error: ' + c.error : c.result}` }))));
-    if (meta.live_data && meta.live_data.length) toggle('Live data sources', () => el('div', { class: 'extra' }, ...meta.live_data.map((d) =>
-      el('div', {}, d.url && /^https:\/\//.test(d.url) ? el('a', { href: d.url, target: '_blank', rel: 'noopener noreferrer', text: d.source || d.tool }) : el('span', { text: d.source || d.tool }), d.error ? el('span', { text: ' (error: ' + d.error + ')' }) : null))));
+    if (meta.live_data && meta.live_data.length) toggle('Live data sources', () => el('div', { class: 'extra' }, ...meta.live_data.flatMap((d) =>
+      // A web search lists every page it found; other tools link their one source.
+      d.tool === 'web_search' && d.data && Array.isArray(d.data.results)
+        ? d.data.results.filter((h) => /^https:\/\//.test(h.url)).map((h) => el('div', {}, el('a', { href: h.url, target: '_blank', rel: 'noopener noreferrer', text: h.title || h.url }), el('span', { text: ` (${d.source})` })))
+        : [el('div', {}, d.url && /^https:\/\//.test(d.url) ? el('a', { href: d.url, target: '_blank', rel: 'noopener noreferrer', text: d.source || d.tool }) : el('span', { text: d.source || d.tool }), d.error ? el('span', { text: ' (error: ' + d.error + ')' }) : null)])));
     if (meta.memory_sources && meta.memory_sources.length) {
       const used = meta.memory_sources.map((m) => m.title).slice(0, 3).join(' · ');
       row.append(el('span', { class: 'badge mem', title: used, text: `Used memory: ${used.length > 60 ? used.slice(0, 60) + '…' : used}` }));

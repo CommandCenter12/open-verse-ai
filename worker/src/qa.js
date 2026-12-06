@@ -88,7 +88,29 @@ export function validateQuestion(body) {
       throw new HttpError(413, 'attachments_too_large', `Attached files can be up to ${MAX_ATTACHMENT_CHARS.toLocaleString('en-US')} characters in total.`);
     }
   }
-  return { question, topK, sourcesOnly, useMemory, model, style, attachments };
+  const skill = validateSkill(body.skill);
+  // Optional: search the live web for this question (otherwise only news/recent-event questions do).
+  if (body.web !== undefined && typeof body.web !== 'boolean') throw new HttpError(400, 'invalid_web', '"web" must be true or false.');
+  const web = body.web === true;
+  return { question, topK, sourcesOnly, useMemory, model, style, attachments, skill, web };
+}
+
+// A saved skill (owner keys only): a name plus instructions the owner wrote, e.g. "Spanish tutor:
+// answer in Spanish, then give the English". Optional on /v1/ask and /v1/page/edit.
+export const MAX_SKILL_NAME = 60;
+export const MAX_SKILL_CHARS = 4000;
+export function validateSkill(skill) {
+  if (skill === undefined || skill === null) return null;
+  if (typeof skill !== 'object' || Array.isArray(skill) || typeof skill.name !== 'string' || typeof skill.instructions !== 'string') {
+    throw new HttpError(400, 'invalid_skill', '"skill" must be an object with "name" and "instructions" strings.');
+  }
+  const name = skill.name.replace(/[\r\n<>"]/g, ' ').trim().slice(0, MAX_SKILL_NAME);
+  const instructions = skill.instructions.trim();
+  if (!name || !instructions) throw new HttpError(400, 'invalid_skill', 'A skill needs a name and instructions.');
+  if (instructions.length > MAX_SKILL_CHARS) {
+    throw new HttpError(400, 'skill_too_long', `Skill instructions can be up to ${MAX_SKILL_CHARS.toLocaleString('en-US')} characters.`);
+  }
+  return { name, instructions };
 }
 
 export function search(index, queryTerms, topK) {

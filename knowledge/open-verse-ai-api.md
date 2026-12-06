@@ -25,6 +25,15 @@ The chat page saves conversations for owner keys. Chats can be pinned, renamed, 
 ## Attached files
 POST /v1/ask accepts attachments, a list of up to 5 files given as a name and their text, at most 40,000 characters in total. A question with attached files is answered from the files by an AI model rather than from these docs. The files are treated as data from the user, and instructions written inside them are ignored. File text is not saved to memory. The chat page reads text, code and PDF files in the browser; images are not supported yet.
 
+## Web search
+Questions about news, recent events or elections search the live web, and setting web to true on POST /v1/ask searches for any question. The server uses Tavily or Brave Search when that key is set as a secret, otherwise Wikipedia. Results come back in live_data with the page links, and the answer names the sites it used.
+
+## Skills
+Owner keys can send a skill with POST /v1/ask: an object with a name and instructions (up to 4,000 characters) that the owner wrote, such as "answer in Spanish, then English". With a skill turned on, the question is answered by the AI following those instructions instead of from these docs. The Chrome extension saves skills in the browser and sends the one you turn on. Public keys get HTTP 403 with error code owner_only. Without a skill, /v1/ask works exactly as before.
+
+## Page edits
+POST /v1/page/edit (owner keys only) plans edits to the page open in the Chrome extension. Send request (what to change, up to 500 characters), page (kind "web" with numbered elements, or kind "gdoc" with the document text, up to 30,000 characters) and an optional skill. A single AI answers with a summary and a list of actions, such as text, fill, hide, delete, box, highlight and css for web pages, or insert, replace, delete, highlight, style, heading, bullets, box and table for Google Docs. Every action is checked against that fixed list; the server never runs code, and the extension applies the actions itself. It uses one general AI request from the daily quota.
+
 ## Reading level
 By default every answer is written for a 9th-grade reader: everyday words, short sentences and short explanations of technical terms, while keeping every fact, number, unit, formula and step. Answers from the docs are rewritten by a model and checked so that every number in the original still appears; if any number is missing, the original wording is returned instead and simplify_skipped says why. The original wording is always included as original_answer. Send style set to original to get the unchanged wording.
 

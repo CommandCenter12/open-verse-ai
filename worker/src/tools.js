@@ -1,6 +1,7 @@
 import { evaluate } from './math.js';
-// Live-data tools for general answers: current weather (Open-Meteo, no key) and
-// stock quotes (Yahoo Finance chart endpoint, unofficial, no key).
+// Live-data tools for general answers: current weather (Open-Meteo, no key),
+// stock quotes (Yahoo Finance chart endpoint, unofficial, no key) and web search
+// (Tavily or Brave Search when their key is set as a secret, otherwise Wikipedia, no key).
 // The model only chooses a tool and its arguments; the Worker fetches the data
 // and the model words the answer from that data, citing the source.
 
@@ -24,6 +25,11 @@ const MARKET_RE = new RegExp(
   'i'
 );
 
+// Questions about news, recent events or things that change get a web search. Kept narrow on purpose:
+// "current" (electric current), "released" (energy released), "score" (z-score) and "today"/"tonight"
+// (personal plans: "what should I review tonight?") are left out. The extension's Web button forces a search.
+const WEB_RE = /\b(search (the )?(web|internet|online)|look (it |this |that )?up( online)?|google (it|this|that)|latest|news|headlines?|recent(ly)?|currently|nowadays|who (won|is winning)|release date|election|20[2-3]\d)\b/i;
+
 // Questions involving numbers get the exact calculator tool.
 const NUMERIC_RE = /\d|\b(calculate|compute|solve|how (much|many|long|far|fast)|percent(age)?|average|mean|median|sum|total|equation|interest|payment|area|volume|perimeter|speed|velocity|acceleration|force|torque|momentum|energy|power|voltage|current|resistance|convert|ratio|probability|derivative|integral)\b/i;
 export function numericIntent(question) {
@@ -46,6 +52,8 @@ export const CALC_TOOL = {
 export function liveIntent(question) {
   if (WEATHER_RE.test(question)) return 'weather';
   if (MARKET_RE.test(question)) return 'market';
+  // The trading bot's VERDICT prompts never trigger a web search (keeps its answers as they were).
+  if (WEB_RE.test(question) && !/\bVERDICT\b/.test(question)) return 'web';
   return null;
 }
 
@@ -72,7 +80,64 @@ export const TOOL_DEFS = [
       required: ['symbol'],
     },
   },
+  {
+    name: 'web_search',
+    description: 'Search the live web. Use for news, recent events, sports results, new products, people in the news, or anything that may have changed since your training. Not for weather or stock prices (use those tools).',
+    parameters: {
+      type: 'object',
+      properties: { query: { type: 'string', description: 'A short search query, e.g. "who won the 2026 World Cup final".' } },
+      required: ['query'],
+    },
+  },
 ];
+
+// ---------- web search ----------
+const stripTags = (t) => String(t || '').replace(/<[^>]*>/g, '').replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/\s+/g, ' ').trim();
+async function fetchJson(url, init = {}) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
+  try {
+    const res = await fetch(url, { ...init, headers: { ...UA, ...(init.headers || {}) }, signal: ctrl.signal });
+    if (!res.ok) throw new Error(`${new URL(url).hostname} returned HTTP ${res.status}`);
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+export function webProvider(env = {}) {
+  return env.TAVILY_API_KEY ? 'tavily' : env.BRAVE_API_KEY ? 'brave' : 'wikipedia';
+}
+export async function webSearch(query, env = {}) {
+  const q = String(query || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+  if (!q) throw new Error('empty search query');
+  const provider = webProvider(env);
+  let source, results;
+  if (provider === 'tavily') {
+    const d = await fetchJson('https://api.tavily.com/search', {
+      method: 'POST', headers: { Authorization: `Bearer ${env.TAVILY_API_KEY}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query: q, max_results: 5, search_depth: 'basic', topic: 'general' }),
+    });
+    source = 'Tavily web search';
+    results = (d.results || []).map((r) => ({ title: r.title, url: r.url, snippet: r.content, ...(r.published_date ? { published: r.published_date } : {}) }));
+  } else if (provider === 'brave') {
+    const d = await fetchJson(`https://api.search.brave.com/res/v1/web/search?count=5&q=${encodeURIComponent(q)}`, {
+      headers: { Accept: 'application/json', 'X-Subscription-Token': env.BRAVE_API_KEY },
+    });
+    source = 'Brave Search';
+    results = ((d.web && d.web.results) || []).map((r) => ({ title: r.title, url: r.url, snippet: r.description, ...(r.age ? { published: r.age } : {}) }));
+  } else {
+    // No search key set: Wikipedia only (good for people, places and topics, not breaking news).
+    const d = await fetchJson(`https://en.wikipedia.org/w/rest.php/v1/search/page?limit=4&q=${encodeURIComponent(q)}`);
+    source = 'Wikipedia';
+    results = (d.pages || []).map((p) => ({ title: p.title, url: `https://en.wikipedia.org/wiki/${encodeURIComponent(p.key)}`, snippet: [p.description, stripTags(p.excerpt)].filter(Boolean).join(': ') }));
+  }
+  results = results
+    .filter((r) => r && typeof r.url === 'string' && /^https:\/\//.test(r.url))
+    .slice(0, 5)
+    .map((r) => ({ ...r, title: stripTags(r.title).slice(0, 200), snippet: stripTags(r.snippet).slice(0, 600) }));
+  if (!results.length) return { error: `no web results for "${q}"`, source, query: q };
+  return { source, source_url: results[0].url, query: q, as_of: new Date().toISOString(), results };
+}
 
 async function getJson(url, cacheTtl) {
   const ctrl = new AbortController();
@@ -201,12 +266,13 @@ export function parseToolCalls(out) {
       if (typeof args === 'string') { try { args = JSON.parse(args); } catch { args = {}; } }
       return { name: fn.name, args: args || {} };
     })
-    .filter((c) => c.name === 'get_weather' || c.name === 'get_stock_quote' || c.name === 'calculate')
+    .filter((c) => c.name === 'get_weather' || c.name === 'get_stock_quote' || c.name === 'web_search' || c.name === 'calculate')
     .slice(0, 6);
 }
 
-export async function runTool(call, where) {
+export async function runTool(call, where, env = {}) {
   try {
+    if (call.name === 'web_search') return await webSearch(call.args.query ?? call.args.q, env);
     if (call.name === 'get_weather') return await getWeather(call.args.location, where);
     if (call.name === 'get_stock_quote') return await getStockQuote(call.args.symbol || call.args.ticker || call.args.company);
     if (call.name === 'calculate') return evaluate(call.args.expression ?? call.args.expr ?? '');

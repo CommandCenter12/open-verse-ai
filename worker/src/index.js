@@ -7,6 +7,8 @@ import { resolveAsk } from './ask.js';
 import { aiConfigured, DEFAULT_MODEL, MODELS, MODEL_ORDER, modelChain, PLUS } from './general.js';
 import { NEMOTRON, nemotronConfigured, nemotronModel } from './nemotron.js';
 import { loadMemory } from './memory.js';
+import { webProvider } from './tools.js';
+import { validatePageEdit, planPageEdit, PAGE_EDIT_BODY_BYTES } from './pageedit.js';
 import { handleChats, chatHistory, saveExchange, folderMemory } from './chats.js';
 import { parseCommand, handleCommand, shouldLearn, saveConversation, pruneLearned, LEARNED_SOURCE } from './learn.js';
 import {
@@ -35,6 +37,7 @@ async function route(request, env, ctx) {
       index: { chunks: INDEX.N, built_at: INDEX.builtAt },
       general: { enabled: aiConfigured(env), model: env.AI_MODEL || DEFAULT_MODEL },
       nemotron: { enabled: nemotronConfigured(env) },
+      web_search: { provider: webProvider(env) },
     });
   }
 
@@ -104,7 +107,9 @@ async function route(request, env, ctx) {
     if (method !== 'POST') throw new HttpError(405, 'method_not_allowed', 'Use POST.');
     const row = await authenticate(request, env.DB);
     const body = await readJson(request, MAX_ASK_BODY_BYTES); // validate before spending quota
-    const { question, topK, sourcesOnly, useMemory, model, style, attachments } = validateQuestion(body);
+    const { question, topK, sourcesOnly, useMemory, model, style, attachments, skill, web } = validateQuestion(body);
+    // A skill is an instruction channel into the system prompt: owner keys only.
+    if (skill && row.scope !== 'owner') throw new HttpError(403, 'owner_only', 'Skills need an owner key.');
     // Optional saved chat (owner only): its recent messages give the model context, and the
     // exchange is saved back to it.
     let chat = null;
@@ -136,6 +141,8 @@ async function route(request, env, ctx) {
       model,
       style,
       attachments,
+      skill,
+      web,
       // The trading bot keeps today's Workers AI behaviour unless it asks for model "nemotron".
       autoNemotron: !/trading[-_\s]?bot/i.test(row.label || ''),
       // Personal memory is only ever read for owner keys.
@@ -157,6 +164,25 @@ async function route(request, env, ctx) {
       result.learned = true;
     }
     return finish(result);
+  }
+
+  // Owner-only: the Chrome extension asks for a plan of edits to the page on screen (it applies them itself).
+  if (path === '/v1/page/edit') {
+    if (method !== 'POST') throw new HttpError(405, 'method_not_allowed', 'Use POST.');
+    const row = await authenticate(request, env.DB);
+    if (row.scope !== 'owner') throw new HttpError(403, 'owner_only', 'Editing pages needs an owner key.');
+    const input = validatePageEdit(await readJson(request, PAGE_EDIT_BODY_BYTES));
+    if (!aiConfigured(env)) throw new HttpError(503, 'ai_disabled', 'AI answers are turned off on this server.');
+    const rl = await enforceAsk(env.DB, row.key_hash, env);
+    ctx.waitUntil(touchKey(env.DB, row.id));
+    const reserved = await reserveGeneral(env.DB, row, env, 1);
+    if (!reserved.ok) throw new HttpError(429, 'general_quota', `AI quota used up (${reserved.reason}). Try again later.`);
+    try {
+      return json(await planPageEdit(env, input), 200, rl);
+    } catch (err) {
+      if (err && err.code === 'ai_daily_limit') throw new HttpError(429, 'ai_daily_limit', "Today's free AI allowance is used up. It resets at 00:00 UTC.");
+      throw err;
+    }
   }
 
   // Owner-only: saved chats and folders for the chat page.

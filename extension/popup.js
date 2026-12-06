@@ -2,6 +2,9 @@
 // - Owner key encrypted with a passcode (12+ characters; older 8-digit PINs still unlock) (PBKDF2-SHA256 600k → AES-GCM), stored in chrome.storage.local.
 // - While unlocked, the key sits in chrome.storage.session (memory only, gone when Chrome closes) for 15 minutes.
 // - The page is read ONLY when you ask (activeTab + scripting), and sent as an attachment the API treats as data.
+// - "Edit page" asks the API for a list of checked edit actions and applies them (background.js). Google Docs
+//   are read through Docs' export link and edited through the Google Docs API (your own Google sign-in).
+// - Skills: saved instructions (chrome.storage.local) sent with a question or edit when you turn one on.
 (() => {
   const DEFAULT_API = 'https://open-verse-ai.boukeilehm.workers.dev';
   const CHAT_PAGE = 'https://commandcenter12.github.io/open-verse-ai/chat.html';
@@ -13,7 +16,13 @@
   const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
   const store = chrome.storage.local, session = chrome.storage.session;
   const status = (t, kind = '') => { $('#status').textContent = t; $('#status').className = 'status ' + kind; };
-  let apiBase = DEFAULT_API, ownerKey = null, think = false;
+  let apiBase = DEFAULT_API, ownerKey = null, think = false, web = false, mode = 'ask', skills = [], activeSkill = null, editingSkill = null, tabNow = null;
+  const MAX_SKILLS = 30;
+  const send = (msg) => new Promise((resolve, reject) => chrome.runtime.sendMessage(msg, (r) => {
+    if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
+    if (!r || !r.ok) return reject(new Error((r && r.error) || 'Something went wrong.'));
+    resolve(r.result);
+  }));
 
   // ---------- crypto (same scheme as the website lock screen) ----------
   async function pinKey(pin, salt, iter = ITER) {
@@ -33,9 +42,9 @@
 
   // ---------- screens ----------
   function show(id) {
-    for (const s of ['setup', 'locked', 'main']) $('#' + s).hidden = s !== id;
-    $('#lock').hidden = id !== 'main';
-    const focus = { setup: '#key', locked: '#pin', main: '#question' }[id];
+    for (const s of ['setup', 'locked', 'main', 'skills']) $('#' + s).hidden = s !== id;
+    $('#lock').hidden = $('#skills-btn').hidden = id !== 'main' && id !== 'skills';
+    const focus = { setup: '#key', locked: '#pin', main: '#question', skills: '#skill-name' }[id];
     setTimeout(() => $(focus) && $(focus).focus(), 30);
   }
   async function start() {
@@ -49,11 +58,146 @@
   }
   async function enterMain() {
     show('main');
-    const tab = await activeTab();
+    const tab = tabNow = await activeTab();
     $('#page-title').textContent = tab ? (tab.title || tab.url || 'This page') : 'No page';
     const why = tab && blockedReason(tab.url);
-    if (why) { $('#page').classList.add('blocked'); $('#page-title').textContent = why; $('#use-page').checked = false; }
+    if (why) { $('#page').classList.add('blocked'); $('#page-title').textContent = why; $('#use-page').checked = false; $('#mode-edit').disabled = true; }
+    await loadSkills();
+    setMode(mode);
+    // The last edit on this tab (the popup may have closed while it ran).
+    if (tab) {
+      const k = 'last:' + tab.id, last = (await session.get(k))[k];
+      if (last && Date.now() - last.at < 30 * 60 * 1000) showEditResult(last);
+    }
   }
+
+  // ---------- modes: Ask / Edit page ----------
+  const isDoc = () => Boolean(tabNow && OVAGDocs.docIdFrom(tabNow.url));
+  const QUICK = {
+    ask: [['Summarize', 'Summarize this page in simple words.'], ['Explain simply', "Explain the main idea of this page simply, like I'm in 9th grade."], ['Study guide', 'Make a study guide from this page: key terms, main ideas, and 5 practice questions.']],
+    web: [['Dark mode', 'Make this page dark mode with easy-to-read text.'], ['Hide ads & popups', 'Hide ads, cookie banners, popups and sidebars.'], ['Bigger text', 'Make the text bigger and easier to read.'], ['Highlight key points', 'Highlight the most important sentences in yellow.']],
+    gdoc: [['Fix grammar', 'Fix spelling and grammar mistakes without changing my meaning.'], ['Highlight key points', 'Highlight the most important sentences in yellow.'], ['Add summary box', 'Add a box at the top with a 3-sentence summary of the document.'], ['Add headings', 'Turn the section titles into headings.']],
+  };
+  function setMode(m) {
+    mode = m;
+    $('#mode-ask').setAttribute('aria-selected', String(m === 'ask'));
+    $('#mode-edit').setAttribute('aria-selected', String(m === 'edit'));
+    $('#use-page-wrap').hidden = $('#save-chat-wrap').hidden = $('#think').hidden = $('#web').hidden = m === 'edit';
+    $('#question').placeholder = m === 'edit' ? (isDoc() ? 'What should I change in this doc? e.g. "add a table of the dates"' : 'What should I change on this page?') : 'Ask about this page…';
+    const set = QUICK[m === 'ask' ? 'ask' : isDoc() ? 'gdoc' : 'web'];
+    $('#quick').replaceChildren(...set.map(([label, q]) => {
+      const b = document.createElement('button');
+      b.className = 'chip'; b.textContent = label;
+      b.addEventListener('click', () => { $('#question').value = q; go(q); });
+      return b;
+    }));
+  }
+  $('#mode-ask').addEventListener('click', () => setMode('ask'));
+  $('#mode-edit').addEventListener('click', () => setMode('edit'));
+  const go = (q) => (mode === 'edit' ? editPage(q) : ask(q));
+
+  // ---------- skills ----------
+  async function loadSkills() {
+    skills = (await store.get('skills')).skills || [];
+    if (activeSkill && !skills.some((k) => k.id === activeSkill)) activeSkill = null;
+    renderSkills();
+  }
+  async function saveSkills() { await store.set({ skills }); renderSkills(); }
+  function renderSkills() {
+    $('#skill-chips').hidden = !skills.length;
+    $('#skill-chips').replaceChildren(...skills.map((k) => {
+      const b = document.createElement('button');
+      b.className = 'chip skill'; b.textContent = k.name; b.title = k.instructions.slice(0, 200);
+      b.setAttribute('aria-pressed', String(k.id === activeSkill));
+      b.addEventListener('click', () => { activeSkill = activeSkill === k.id ? null : k.id; renderSkills(); });
+      return b;
+    }));
+    $('#skill-list').replaceChildren(...skills.map((k) => {
+      const row = document.createElement('div'); row.className = 'skill-item';
+      const name = document.createElement('div'); name.className = 'name'; name.textContent = k.name;
+      const ed = document.createElement('button'); ed.className = 'ghost small'; ed.textContent = 'Edit';
+      ed.addEventListener('click', () => { editingSkill = k.id; $('#skill-name').value = k.name; $('#skill-text').value = k.instructions; $('#skill-save').textContent = 'Save changes'; $('#skill-cancel').hidden = false; });
+      const del = document.createElement('button'); del.className = 'ghost small'; del.textContent = 'Delete';
+      del.addEventListener('click', async () => { if (!confirm(`Delete the skill "${k.name}"?`)) return; skills = skills.filter((x) => x.id !== k.id); await saveSkills(); });
+      row.append(name, ed, del);
+      return row;
+    }));
+    if (!skills.length) { const p = document.createElement('p'); p.className = 'muted'; p.textContent = 'No skills yet. Add your first one below.'; $('#skill-list').append(p); }
+  }
+  const slug = (n) => n.toLowerCase().replace(/[^a-z0-9]+/g, '');
+  // "/essaycoach fix my intro" turns on the "Essay coach" skill for this question.
+  function pickSkill(question) {
+    const m = /^\/(\S+)\s+([\s\S]+)$/.exec(question);
+    if (m) {
+      const k = skills.find((x) => slug(x.name) === slug(m[1])) || skills.find((x) => slug(x.name).startsWith(slug(m[1])));
+      if (k) return { skill: k, question: m[2].trim() };
+    }
+    return { skill: skills.find((x) => x.id === activeSkill) || null, question };
+  }
+  const resetSkillForm = () => { editingSkill = null; $('#skill-name').value = $('#skill-text').value = ''; $('#skill-save').textContent = 'Save skill'; $('#skill-cancel').hidden = true; };
+  $('#skill-save').addEventListener('click', async () => {
+    const name = $('#skill-name').value.replace(/[\r\n<>"]/g, ' ').trim().slice(0, 60), instructions = $('#skill-text').value.trim();
+    if (!name || !instructions) return status('Give the skill a name and instructions.', 'err');
+    if (instructions.length > 4000) return status('Instructions can be up to 4,000 characters.', 'err');
+    if (skills.some((x) => x.id !== editingSkill && slug(x.name) === slug(name))) return status('You already have a skill with that name.', 'err');
+    if (editingSkill) skills = skills.map((x) => (x.id === editingSkill ? { ...x, name, instructions, updated: Date.now() } : x));
+    else { if (skills.length >= MAX_SKILLS) return status(`You can save up to ${MAX_SKILLS} skills.`, 'err'); skills.push({ id: crypto.randomUUID(), name, instructions, updated: Date.now() }); }
+    await saveSkills(); resetSkillForm(); status(`Saved "${name}".`, 'ok');
+  });
+  $('#skill-cancel').addEventListener('click', resetSkillForm);
+  $('#skills-btn').addEventListener('click', async () => { if (!$('#skills').hidden) return enterMain(); show('skills'); status(''); await refreshGoogle(); });
+  $('#skills-back').addEventListener('click', () => { resetSkillForm(); status(''); enterMain(); });
+
+  // ---------- Google Docs setup ----------
+  async function refreshGoogle() {
+    const { googleClientId = '' } = await store.get('googleClientId');
+    $('#gclient').value = googleClientId;
+    try {
+      const g = await send({ type: 'google-status' });
+      $('#gredirect').textContent = g.redirect;
+      $('#gsignin').hidden = g.signedIn; $('#gsignout').hidden = !g.signedIn;
+    } catch (e) { status(e.message, 'err'); }
+  }
+  $('#gsave').addEventListener('click', async () => {
+    const id = $('#gclient').value.trim();
+    if (id && !/^[\w.-]+\.apps\.googleusercontent\.com$/.test(id)) return status('That doesn\'t look like a Google OAuth client ID.', 'err');
+    await store.set({ googleClientId: id }); status('Saved.', 'ok');
+  });
+  $('#gsignin').addEventListener('click', async () => {
+    status('Opening Google sign-in…');
+    try { await send({ type: 'google-signin' }); status('Signed in. You can edit Google Docs now.', 'ok'); } catch (e) { status(e.message, 'err'); }
+    refreshGoogle();
+  });
+  $('#gsignout').addEventListener('click', async () => { await send({ type: 'google-signout' }); status('Signed out of Google.'); refreshGoogle(); });
+
+  // ---------- editing the page ----------
+  function showEditResult(r) {
+    $('#answer').hidden = true;
+    $('#edit-summary').textContent = r.summary || 'Done.';
+    const failed = r.failed || [];
+    const meta = [`${r.done || 0} change${r.done === 1 ? '' : 's'} made`];
+    if (failed.length) meta.push(`${failed.length} skipped: ${failed.slice(0, 3).map((f) => f.why).join('; ')}`);
+    $('#edit-meta').textContent = meta.join(' · ');
+    $('#edit-meta').classList.toggle('failed', failed.length > 0 && !r.done);
+    $('#undo').hidden = r.undo !== 'web' || !r.done;
+    if (r.undo && r.undo !== 'web') $('#edit-meta').textContent += ' · ' + r.undo;
+    $('#edit-result').hidden = false;
+  }
+  async function editPage(raw) {
+    const { skill, question } = pickSkill(raw.trim());
+    if (question.length < 3) return status('Say what to change.', 'err');
+    if (question.length > 500) return status('Keep it under 500 characters.', 'err');
+    if (!tabNow) return status('No open tab.', 'err');
+    $('#ask').disabled = true; $('#edit-result').hidden = true; $('#answer').hidden = true;
+    status((isDoc() ? 'Reading your doc and planning edits' : 'Reading the page and planning edits') + (skill ? ` with "${skill.name}"` : '') + '…');
+    try {
+      const r = await send({ type: 'edit', tabId: tabNow.id, request: question, skill: skill ? { name: skill.name, instructions: skill.instructions } : undefined });
+      showEditResult(r); status('');
+    } catch (e) { status(e.message, 'err'); } finally { $('#ask').disabled = false; }
+  }
+  $('#undo').addEventListener('click', async () => {
+    try { const r = await send({ type: 'undo', tabId: tabNow.id }); $('#edit-result').hidden = true; status(r.undone ? 'Undone.' : 'Nothing to undo (the page may have reloaded).', 'ok'); } catch (e) { status(e.message, 'err'); }
+  });
 
   // ---------- setup / unlock / lock ----------
   const MIN_NEW = 12, MIN_OLD = 8;
@@ -127,6 +271,19 @@
     if (!tab) throw new Error('No open tab to read.');
     const why = blockedReason(tab.url);
     if (why) throw new Error(why);
+    const docId = OVAGDocs.docIdFrom(tab.url);
+    if (docId) {
+      // Google Docs draws text on a canvas; its export link gives the real text (with your sign-in).
+      let d;
+      try { [{ result: d }] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: OVAPage.readGoogleDocText, args: [docId] }); }
+      catch (err) {
+        try { d = { ...(await send({ type: 'gdoc-text', docId })), url: tab.url }; }
+        catch { throw new Error("Couldn't read this doc. Sign in with Google under Skills → Google Docs, or use File → Download → .txt and add it with + in the chat page."); }
+      }
+      if (!d || !d.text.trim()) throw new Error('This doc is empty.');
+      const clean = d.text.replace(/\r/g, '').replace(/\n{3,}/g, '\n\n').trim();
+      return { ...d, selection: false, text: clean.slice(0, MAX_PAGE_CHARS), cut: clean.length > MAX_PAGE_CHARS };
+    }
     let res;
     try {
       [res] = await chrome.scripting.executeScript({
@@ -173,14 +330,15 @@
     }
     return html + (inList ? '</ul>' : '');
   }
-  async function ask(question) {
-    question = question.trim();
+  async function ask(raw) {
+    const { skill, question: q } = pickSkill(raw.trim());
+    let question = q;
     if (!question) return status('Type a question or tap a button.', 'err');
     if (question.length > 500) return status('Questions can be up to 500 characters.', 'err');
     $('#ask').disabled = true; $('#answer').hidden = true;
     try {
       // Page text is untrusted: don't mix it with personal memory (and the server never learns from it).
-      const body = { question, ...(think ? { model: 'plus' } : {}) };
+      const body = { question, ...(think ? { model: 'plus' } : {}), ...(web ? { web: true } : {}), ...(skill ? { skill: { name: skill.name, instructions: skill.instructions } } : {}) };
       let page = null;
       if ($('#use-page').checked) {
         status('Reading the page…');
@@ -192,19 +350,28 @@
         const c = await api('/v1/chats', {});
         body.chat_id = c.id;
       }
-      status(think ? 'Thinking with Qwen + Llama + Gemma (up to a minute)…' : 'Thinking…');
+      $('#edit-result').hidden = true;
+      status((think ? 'Thinking with Qwen + Llama + Gemma (up to a minute)' : 'Thinking') + (skill ? ` with "${skill.name}"` : '') + '…');
       const r = await api('/v1/ask', body);
       const who = r.model === 'plus' ? 'Open Source+' : r.model || (r.mode === 'docs' ? 'your docs' : '');
       $('#answer').innerHTML = format(r.answer || r.message || 'No answer.') +
-        `<div class="meta">${esc([who && `Answered by ${who}`, page && `read ${page.selection ? 'your highlighted text' : 'this page'}${page.cut ? ' (first 15,000 characters)' : ''}`].filter(Boolean).join(' · '))}` +
+        `<div class="meta">${esc([who && `Answered by ${who}`, r.skill && `skill: ${r.skill}`, page && `read ${page.selection ? 'your highlighted text' : 'this page'}${page.cut ? ' (first 15,000 characters)' : ''}`].filter(Boolean).join(' · '))}` +
+        webLinks(r) +
         (r.chat_id ? ` · <a href="${CHAT_PAGE}?chat=${encodeURIComponent(r.chat_id)}" target="_blank" rel="noopener">Continue in chat</a>` : '') + '</div>';
       $('#answer').hidden = false; status('');
       await session.set({ at: Date.now() });
     } catch (e) { status(e.message, 'err'); } finally { $('#ask').disabled = false; }
   }
-  $('#ask').addEventListener('click', () => ask($('#question').value));
-  $('#question').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); ask($('#question').value); } });
-  document.querySelectorAll('.chip').forEach((b) => b.addEventListener('click', () => { $('#question').value = b.dataset.q; ask(b.dataset.q); }));
+  $('#ask').addEventListener('click', () => go($('#question').value));
+  $('#question').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); go($('#question').value); } });
+  $('#web').addEventListener('click', () => { web = !web; $('#web').setAttribute('aria-pressed', String(web)); });
+  // Links to the web pages a web search used (https only, escaped).
+  function webLinks(r) {
+    const hits = (r.live_data || []).filter((d) => d.tool === 'web_search' && d.data && Array.isArray(d.data.results)).flatMap((d) => d.data.results).slice(0, 5);
+    if (!hits.length) return '';
+    return '<div class="meta">Searched the web: ' + hits.filter((h) => /^https:\/\//.test(h.url))
+      .map((h) => `<a href="${esc(h.url)}" target="_blank" rel="noopener noreferrer">${esc((h.title || h.url).slice(0, 60))}</a>`).join(' · ') + '</div>';
+  }
   $('#think').addEventListener('click', () => { think = !think; $('#think').setAttribute('aria-pressed', String(think)); });
 
   start().catch((e) => status(e.message, 'err'));

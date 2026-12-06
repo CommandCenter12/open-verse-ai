@@ -124,3 +124,51 @@ test('live questions skip the docs; tool errors are reported, not hidden', async
   const off = await base(fakeAI({ response: 'x' }), 'how much up is nvidia', { sourcesOnly: true });
   assert.equal(off.answered, false);
 });
+
+test('liveIntent spots web questions but not physics or personal ones', () => {
+  for (const q of ['What is the latest news about SpaceX?', 'Who won the 2026 World Cup?', 'search the web for cheap flights to Rome', 'What phones were released recently?'])
+    assert.equal(liveIntent(q), 'web', q);
+  for (const q of ['What is the current through a 10 ohm resistor at 5 V?', 'How much energy is released when 1 kg of water freezes?', 'What is a z-score?', 'What should I review tonight?', 'VERDICT for AAPL breakout in 2026?'])
+    assert.notEqual(liveIntent(q), 'web', q);
+});
+
+test('web_search: Tavily when its key is set, Wikipedia when no key; results are https-only and trimmed', async () => {
+  const { webSearch, webProvider } = await import('../src/tools.js');
+  assert.equal(webProvider({}), 'wikipedia');
+  assert.equal(webProvider({ BRAVE_API_KEY: 'b' }), 'brave');
+  assert.equal(webProvider({ TAVILY_API_KEY: 't', BRAVE_API_KEY: 'b' }), 'tavily');
+  let seen;
+  globalThis.__fetchStub = async (url, init) => {
+    seen = { url: String(url), init };
+    if (String(url).startsWith('https://api.tavily.com/')) return Response.json({ results: [
+      { title: 'Final <b>result</b>', url: 'https://news.example/final', content: 'Team A beat Team B 2-1.', published_date: '2026-07-19' },
+      { title: 'bad', url: 'javascript:alert(1)', content: 'x' }] });
+    return Response.json({ pages: [{ key: 'Torque', title: 'Torque', description: 'Rotational force', excerpt: 'In physics, <span class="searchmatch">torque</span> is…' }] });
+  };
+  const t = await webSearch('who won the final', { TAVILY_API_KEY: 'tvly-test' });
+  assert.equal(seen.init.headers.Authorization, 'Bearer tvly-test');
+  assert.equal(t.source, 'Tavily web search');
+  assert.deepEqual(t.results, [{ title: 'Final result', url: 'https://news.example/final', snippet: 'Team A beat Team B 2-1.', published: '2026-07-19' }]);
+  const w = await webSearch('torque', {});
+  assert.match(seen.url, /^https:\/\/en\.wikipedia\.org\/w\/rest\.php\/v1\/search\/page\?limit=4&q=torque$/);
+  assert.equal(w.results[0].url, 'https://en.wikipedia.org/wiki/Torque');
+  assert.equal(w.results[0].snippet, 'Rotational force: In physics, torque is…');
+});
+
+test('a news question searches the web once and the answer cites live_data; web:true forces a search', async () => {
+  globalThis.__fetchStub = async () => Response.json({ pages: [{ key: 'X', title: 'X', excerpt: 'fresh fact' }] });
+  const calls = [];
+  const AI = { run: async (_m, input) => { calls.push(input); return { choices: [{ message: { content: calls.length === 1 ? '' : 'From Wikipedia: fresh fact.' } }] }; } };
+  const { resolveAsk } = await import('../src/ask.js');
+  const INDEX = JSON.parse(readFileSync(new URL('../src/knowledge-index.json', import.meta.url)));
+  const base = { index: INDEX, topK: 3, sourcesOnly: false, log: { error() {} }, env: { REPO_URL: 'x', AI }, reserveGeneral: async () => ({ ok: true }) };
+  const r = await resolveAsk({ ...base, question: 'What is the latest news about X?' });
+  assert.equal(r.mode, 'live');
+  assert.equal(r.live_data[0].tool, 'web_search');
+  assert.equal(r.live_data[0].url, 'https://en.wikipedia.org/wiki/X');
+  assert.ok(calls[0].tools.some((t) => t.name === 'web_search'));
+  calls.length = 0;
+  const r2 = await resolveAsk({ ...base, question: 'What is torque?', web: true }); // would normally be a docs answer
+  assert.equal(r2.mode, 'live');
+  assert.equal(r2.live_data[0].tool, 'web_search');
+});

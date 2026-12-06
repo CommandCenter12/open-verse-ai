@@ -8,7 +8,10 @@
 <body>
   <header>
     <div class="brand"><span class="mark">OV</span><span>Open Verse Ai</span></div>
-    <button class="ghost small" id="lock" hidden title="Lock">Lock</button>
+    <div class="row tight">
+      <button class="ghost small" id="skills-btn" hidden title="Your saved skills">Skills</button>
+      <button class="ghost small" id="lock" hidden title="Lock">Lock</button>
+    </div>
   </header>
 
   <!-- First run: save the owner key, encrypted with a PIN -->
@@ -34,24 +37,54 @@
   <!-- Ask about this page -->
   <section id="main" hidden>
     <div class="page" id="page"><span class="dot"></span><span id="page-title">This page</span></div>
-    <div class="quick">
-      <button class="chip" data-q="Summarize this page in simple words.">Summarize</button>
-      <button class="chip" data-q="Explain the main idea of this page simply, like I'm in 9th grade.">Explain simply</button>
-      <button class="chip" data-q="Make a study guide from this page: key terms, main ideas, and 5 practice questions.">Study guide</button>
+    <div class="modes" role="tablist">
+      <button class="mode" id="mode-ask" role="tab" aria-selected="true">Ask</button>
+      <button class="mode" id="mode-edit" role="tab" aria-selected="false" title="Let the AI change this page: type, delete, highlight, add boxes">Edit page</button>
     </div>
+    <div class="quick" id="quick"></div>
+    <div class="quick" id="skill-chips" hidden></div>
     <div class="box">
       <textarea id="question" rows="3" placeholder="Ask about this page…"></textarea>
       <div class="row">
-        <label class="toggle" title="Send this page's text (or the text you highlighted)"><input type="checkbox" id="use-page" checked> Use this page</label>
+        <label class="toggle" id="use-page-wrap" title="Send this page's text (or the text you highlighted)"><input type="checkbox" id="use-page" checked> Use this page</label>
+        <button class="pill" id="web" aria-pressed="false" title="Search the live web for this question">Web</button>
         <button class="pill" id="think" aria-pressed="false" title="Qwen + Llama + Gemma work together (slower)">Think</button>
         <button id="ask" class="send" aria-label="Ask">↑</button>
       </div>
     </div>
-    <label class="toggle small-print"><input type="checkbox" id="save-chat" checked> Save in my chats</label>
+    <label class="toggle small-print" id="save-chat-wrap"><input type="checkbox" id="save-chat" checked> Save in my chats</label>
     <div id="answer" class="answer" hidden></div>
+    <div id="edit-result" class="answer" hidden>
+      <p id="edit-summary"></p>
+      <div class="meta" id="edit-meta"></div>
+      <button class="ghost small" id="undo" hidden>Undo these edits</button>
+    </div>
+  </section>
+
+  <!-- Skills: saved instructions you can turn on for any question or edit -->
+  <section id="skills" hidden>
+    <div class="row"><b>Skills</b><button class="ghost small push" id="skills-back">Done</button></div>
+    <p class="muted">A skill is a set of instructions the AI follows when you turn it on, like "Spanish tutor" or "MLA essay checker". They're saved in this browser. Tap one above the question box, or start your question with /name.</p>
+    <div id="skill-list"></div>
+    <label for="skill-name">Name</label>
+    <input id="skill-name" maxlength="60" placeholder="e.g. Essay coach">
+    <label for="skill-text">Instructions</label>
+    <textarea id="skill-text" class="field" rows="6" maxlength="4000" placeholder="e.g. Check my writing for grammar and clarity. Keep my voice. Highlight weak sentences in yellow and add a box with 3 tips at the end."></textarea>
+    <div class="row"><button id="skill-save">Save skill</button><button class="ghost small" id="skill-cancel" hidden>Cancel edit</button></div>
+
+    <details id="gdocs-setup">
+      <summary>Google Docs editing</summary>
+      <p class="muted">Reading a Google Doc works without this. To let the AI type, delete, highlight and add boxes or tables in your Docs, it uses the official Google Docs API with your own Google sign-in. One-time setup is in the extension README.</p>
+      <label for="gclient">Google OAuth client ID</label>
+      <input id="gclient" spellcheck="false" placeholder="1234…apps.googleusercontent.com">
+      <p class="muted small-print">Redirect URL to add in Google Cloud: <code id="gredirect"></code></p>
+      <div class="row"><button class="small" id="gsave">Save</button><button class="small" id="gsignin">Sign in with Google</button><button class="ghost small" id="gsignout" hidden>Sign out</button></div>
+    </details>
   </section>
 
   <p class="status" id="status" role="status"></p>
+  <script src="page-tools.js"></script>
+  <script src="gdocs.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>
