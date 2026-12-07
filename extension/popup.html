@@ -9,7 +9,8 @@
   <header>
     <div class="brand"><span class="mark">OV</span><span>Open Verse Ai</span></div>
     <div class="row tight">
-      <button class="ghost small" id="skills-btn" hidden title="Your saved skills">Skills</button>
+      <button class="ghost small" id="memory-btn" hidden title="Your profile and what it remembers">Memory</button>
+      <button class="ghost small" id="skills-btn" hidden title="Skills, Google Docs and tab access">Settings</button>
       <button class="ghost small" id="lock" hidden title="Lock">Lock</button>
     </div>
   </header>
@@ -38,8 +39,15 @@
   <section id="main" hidden>
     <div class="page" id="page"><span class="dot"></span><span id="page-title">This page</span></div>
     <div class="modes" role="tablist">
-      <button class="mode" id="mode-ask" role="tab" aria-selected="true">Ask</button>
+      <button class="mode" id="mode-agent" role="tab" aria-selected="true" title="Chat with your agent: it reads this tab, searches the web, checks your portfolio and works in Google Docs">Agent</button>
+      <button class="mode" id="mode-ask" role="tab" aria-selected="false">Ask</button>
       <button class="mode" id="mode-edit" role="tab" aria-selected="false" title="Let the AI change this page: type, delete, highlight, add boxes">Edit page</button>
+    </div>
+    <div id="chat" class="chat" hidden></div>
+    <div id="confirm" class="confirm" hidden role="alertdialog" aria-labelledby="confirm-title">
+      <p id="confirm-title"></p>
+      <pre id="confirm-detail"></pre>
+      <div class="row"><button id="confirm-yes">Yes, do it</button><button class="ghost" id="confirm-no">No</button></div>
     </div>
     <div class="quick" id="quick"></div>
     <div class="quick" id="skill-chips" hidden></div>
@@ -52,6 +60,7 @@
         <button id="ask" class="send" aria-label="Ask">↑</button>
       </div>
     </div>
+    <div class="row" id="agent-bar" hidden><button class="link" id="new-chat">New chat</button></div>
     <label class="toggle small-print" id="save-chat-wrap"><input type="checkbox" id="save-chat" checked> Save in my chats</label>
     <div id="answer" class="answer" hidden></div>
     <div id="edit-result" class="answer" hidden>
@@ -59,6 +68,21 @@
       <div class="meta" id="edit-meta"></div>
       <button class="ghost small" id="undo" hidden>Undo these edits</button>
     </div>
+  </section>
+
+  <!-- Memory: your profile (sent with every agent request) and the facts it saved -->
+  <section id="memory" hidden>
+    <div class="row"><b>Memory</b><button class="ghost small push" id="memory-back">Done</button></div>
+    <p class="muted">Your profile is saved in this browser and sent with every Agent request, so answers fit you. Facts the agent saves ("remember that…") are kept in your Open Verse Ai memory and used by the website too.</p>
+    <label for="pf-about">About me</label>
+    <textarea id="pf-about" class="field" rows="3" maxlength="1500" placeholder="e.g. 9th grader, interested in markets and coding…"></textarea>
+    <label for="pf-projects">My trading bot / Command Center</label>
+    <textarea id="pf-projects" class="field" rows="3" maxlength="1500" placeholder="e.g. Paper-trading experiment with 3 investor voters, 3 buckets, ends …"></textarea>
+    <label for="pf-prefs">How I like answers</label>
+    <textarea id="pf-prefs" class="field" rows="2" maxlength="1000" placeholder="e.g. Short, direct, bullet points, numbers first."></textarea>
+    <div class="row"><button id="pf-save">Save profile</button></div>
+    <div class="row"><b class="small-print">Saved facts</b><button class="ghost small push" id="facts-refresh">Refresh</button></div>
+    <div id="facts"></div>
   </section>
 
   <!-- Skills: saved instructions you can turn on for any question or edit -->
@@ -72,9 +96,15 @@
     <textarea id="skill-text" class="field" rows="6" maxlength="4000" placeholder="e.g. Check my writing for grammar and clarity. Keep my voice. Highlight weak sentences in yellow and add a box with 3 tips at the end."></textarea>
     <div class="row"><button id="skill-save">Save skill</button><button class="ghost small" id="skill-cancel" hidden>Cancel edit</button></div>
 
+    <details id="tab-access">
+      <summary>Read any tab</summary>
+      <p class="muted">By default the agent can read a tab only after you click the Open Verse Ai icon on it. Turn this on to let it read whichever tab you're on when you ask (it still only reads when you ask).</p>
+      <div class="row"><button class="small" id="all-tabs">Allow reading any tab</button><button class="ghost small" id="all-tabs-off" hidden>Turn off</button></div>
+    </details>
+
     <details id="gdocs-setup">
-      <summary>Google Docs editing</summary>
-      <p class="muted">Reading a Google Doc works without this. To let the AI type, delete, highlight and add boxes or tables in your Docs, it uses the official Google Docs API with your own Google sign-in. One-time setup is in the extension README.</p>
+      <summary>Google Docs</summary>
+      <p class="muted">Reading the open Google Doc works without this. To let the AI find, read, create and edit your Docs, it uses the official Google Docs and Drive APIs with your own Google sign-in. One-time setup is in the extension README. It asks you before overwriting anything.</p>
       <label for="gclient">Google OAuth client ID</label>
       <input id="gclient" spellcheck="false" placeholder="1234…apps.googleusercontent.com">
       <p class="muted small-print">Redirect URL to add in Google Cloud: <code id="gredirect"></code></p>
@@ -85,6 +115,7 @@
   <p class="status" id="status" role="status"></p>
   <script src="page-tools.js"></script>
   <script src="gdocs.js"></script>
+  <script src="agent-tools.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

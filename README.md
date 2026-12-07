@@ -98,6 +98,7 @@ cd worker && npm test
 | `NVIDIA_API_KEY` | `wrangler secret` / `.dev.vars` | **yes** | Optional. Turns on Nemotron 3 Ultra (NVIDIA API) for attached documents, writing and coding. Unset = previous behaviour |
 | `NEMOTRON_ENABLED` | `wrangler.toml` | no | `"false"` turns Nemotron off without deleting the secret |
 | `NVIDIA_MODEL` | `wrangler.toml` | no | Override the NVIDIA model id (default `nvidia/nemotron-3-ultra-550b-a55b`) |
+| `TAVILY_API_KEY` / `BRAVE_API_KEY` | `wrangler secret put` | **yes** | Optional. Live web search for `web_search` (Tavily first, then Brave). Unset = Wikipedia only |
 | `TOOLS_ENABLED` | `wrangler.toml` | no | `"false"` turns off live weather/stock tools (default on) |
 
 ## Personal memory (owner only)
@@ -153,6 +154,20 @@ Chats live in D1 (`migrations/0005_chats.sql`) and are owner-only. `/v1/ask` wit
 ## Reading level (all answers)
 
 Default `"style": "simple"`: every answer is written at a 9th-grade level (everyday words, short sentences, technical terms explained in parentheses) without dropping facts, numbers, units, formulas or steps. Docs answers are rewritten by a model (Llama 4 first) and **rejected if any number from the original is missing**, falling back to the original wording (`simplify_skipped`). `original_answer` always carries the exact docs text. `"style": "original"` turns this off.
+
+## Extension agent (`POST /v1/agent`, owner only)
+
+The Chrome extension's **Agent** tab (side panel) chains tools to finish a task, e.g. read the open tab → search the web → write a summary into a Google Doc. `/v1/ask` is unchanged (the trading bot depends on it).
+
+- The extension's service worker runs the loop. Each call sends the chat, every tool step taken so far, the tools it can run (`client_tools`) and the user's profile from the extension. The Worker answers `{ "done": true, "answer" }` or `{ "done": false, "calls": [...] }`.
+- **Server tools** run inside the request: `web_search`, `get_portfolio_status`, `get_stock_quote`, `get_weather` and `calculate`. **Extension tools** run in the browser: `read_current_tab`, `save_memory`, `search_docs`, `read_doc`, `create_doc` and `edit_doc`.
+- Saved facts (`/v1/memory/facts`, plus `POST` for `save_memory`) and the profile go into the system prompt. Agent turns are never saved to learned memory.
+- Tool output is fenced as data. Once a turn has read a page, a doc or web results, a memory save needs a click in the panel. Doc overwrites (`replace_text`, `replace_all`) always need a click.
+- Each model call counts as one AI answer from the owner's priority pool. A turn uses at most 16 tool steps.
+
+## Portfolio snapshots (`/v1/portfolio`)
+
+The Worker can't reach the Mac mini, so the trading bot **pushes** a snapshot after each scan: `POST /v1/portfolio` with the bot's key, whose hash must be in `PRIORITY_KEY_HASHES`. Use `OVA_API_KEY=… node scripts/push-portfolio.mjs snapshot.json`; the fields are listed in that script. Only owner keys can read it back (`GET /v1/portfolio`, and the agent's `get_portfolio_status`). It is stored in D1 (`migrations/0006_portfolio.sql`, last 500 kept) and is never in the public `status.json`. If the bot doesn't send `pnl_today`, it is worked out from the first snapshot of the UTC day.
 
 ## Live data tools
 

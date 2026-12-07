@@ -1,17 +1,19 @@
 {
   "manifest_version": 3,
   "name": "Open Verse Ai",
-  "version": "0.2.0",
-  "description": "Ask Open Verse Ai about the page you're on, let it edit the page or your Google Doc, and save your own skills.",
+  "version": "0.3.0",
+  "description": "Your Open Verse Ai agent in a side panel: reads the tab you're on, remembers you, checks your trading bot, searches the web and works in Google Docs.",
   "action": {
-    "default_title": "Ask Open Verse Ai about this page",
-    "default_popup": "popup.html",
+    "default_title": "Open Open Verse Ai",
     "default_icon": {
       "16": "icons/icon16.png",
       "32": "icons/icon32.png",
       "48": "icons/icon48.png",
       "128": "icons/icon128.png"
     }
+  },
+  "side_panel": {
+    "default_path": "popup.html"
   },
   "icons": {
     "16": "icons/icon16.png",
@@ -26,11 +28,16 @@
     "activeTab",
     "scripting",
     "storage",
-    "identity"
+    "identity",
+    "sidePanel"
   ],
   "host_permissions": [
     "https://open-verse-ai.boukeilehm.workers.dev/*",
-    "https://docs.googleapis.com/*"
+    "https://docs.googleapis.com/*",
+    "https://www.googleapis.com/drive/v3/*"
+  ],
+  "optional_host_permissions": [
+    "<all_urls>"
   ],
   "commands": {
     "_execute_action": {
