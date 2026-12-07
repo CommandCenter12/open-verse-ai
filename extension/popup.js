@@ -2,7 +2,7 @@
 // - Agent mode: a chat whose tool loop runs in background.js (/v1/agent). It can read this tab, search the
 //   web, check the trading bot's portfolio, save memory and work in Google Docs, and asks you before
 //   overwriting a doc or saving memory after it read outside text.
-// - Owner key encrypted with a passcode (12+ characters; older 8-digit PINs still unlock) (PBKDF2-SHA256 600k → AES-GCM), stored in chrome.storage.local.
+// - Owner key encrypted with a passcode (8+ characters) (PBKDF2-SHA256 600k → AES-GCM), stored in chrome.storage.local.
 // - While unlocked, the key sits in chrome.storage.session (memory only, gone when Chrome closes) for 15 minutes.
 // - The page is read ONLY when you ask (activeTab + scripting), and sent as an attachment the API treats as data.
 // - "Edit page" asks the API for a list of checked edit actions and applies them (background.js). Google Docs
@@ -330,7 +330,7 @@
   });
 
   // ---------- setup / unlock / lock ----------
-  const MIN_NEW = 12, MIN_OLD = 8;
+  const MIN_NEW = 8, MIN_OLD = 8;
   const digits = (el) => el.addEventListener('input', () => { if (el.value.length > 64) el.value = el.value.slice(0, 64); });
   ['#pin1', '#pin2', '#pin'].forEach((s) => digits($(s)));
   $('#save').addEventListener('click', async () => {

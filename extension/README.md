@@ -15,7 +15,7 @@ Open Verse Ai opens as a **side panel** (click the icon or press ⌘⇧O), so it
 1. Open `chrome://extensions` and turn on **Developer mode** (top right).
 2. Click **Load unpacked** and choose this `extension` folder.
 3. Pin it: puzzle-piece icon → pin **Open Verse Ai**. Shortcut: **⌘⇧O** (Mac) / **Ctrl+Shift+O**.
-4. Click it, paste your **owner key** once, choose a passcode of at least 12 characters.
+4. Click it, paste your **owner key** once, choose a passcode of at least 8 characters.
 
 ## Google Docs (one-time setup, about 5 minutes)
 Google only lets an app read and edit your Docs through its API with your permission, so you make your own free sign-in client:
