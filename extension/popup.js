@@ -7,7 +7,7 @@
 // - The page is read ONLY when you ask (activeTab + scripting), and sent as an attachment the API treats as data.
 // - "Edit page" asks the API for a list of checked edit actions and applies them (background.js). Google Docs
 //   are read through Docs' export link and edited through the Google Docs API (your own Google sign-in).
-// - Skills: saved instructions (chrome.storage.local) sent with a question or edit when you turn one on.
+// - Skills: saved instructions (chrome.storage.local, synced with the chat page via /v1/skills) sent with a question or edit when you turn one on.
 (() => {
   const DEFAULT_API = 'https://open-verse-ai.boukeilehm.workers.dev';
   const CHAT_PAGE = 'https://commandcenter12.github.io/open-verse-ai/chat.html';
@@ -227,12 +227,28 @@
   $('#all-tabs-off').addEventListener('click', async () => { await chrome.permissions.remove(ALL); status('Turned off.'); refreshTabAccess(); });
 
   // ---------- skills ----------
+  // Synced with the chat page through /v1/skills (owner key). Local storage is the offline copy;
+  // if the API can't be reached, the next save uploads the list again.
+  const skillBody = () => JSON.stringify({ skills: skills.map(({ id, name, instructions, enabled }) => ({ id, name, instructions, enabled: enabled !== false })) });
+  async function pushSkills() {
+    try {
+      const r = await fetch(apiBase + '/v1/skills', { method: 'POST', headers: { Authorization: 'Bearer ' + ownerKey, 'Content-Type': 'application/json' }, body: skillBody() });
+      if (r.ok) { skills = (await r.json()).skills; await store.set({ skills }); }
+    } catch { /* offline: kept locally */ }
+  }
   async function loadSkills() {
     skills = (await store.get('skills')).skills || [];
+    try {
+      const r = await fetch(apiBase + '/v1/skills', { headers: { Authorization: 'Bearer ' + ownerKey } });
+      if (r.ok) {
+        const remote = (await r.json()).skills || [];
+        if (remote.length || !skills.length) { skills = remote; await store.set({ skills }); } else await pushSkills();
+      }
+    } catch { /* offline: use the local copy */ }
     if (activeSkill && !skills.some((k) => k.id === activeSkill)) activeSkill = null;
     renderSkills();
   }
-  async function saveSkills() { await store.set({ skills }); renderSkills(); }
+  async function saveSkills() { await store.set({ skills }); renderSkills(); await pushSkills(); renderSkills(); }
   function renderSkills() {
     $('#skill-chips').hidden = !skills.length;
     $('#skill-chips').replaceChildren(...skills.map((k) => {

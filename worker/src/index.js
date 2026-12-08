@@ -11,6 +11,7 @@ import { webProvider } from './tools.js';
 import { validatePageEdit, planPageEdit, PAGE_EDIT_BODY_BYTES } from './pageedit.js';
 import { validateAgent, agentStep, AGENT_BODY_BYTES } from './agent.js';
 import { validateSnapshot, saveSnapshot, latestPortfolio, PORTFOLIO_BODY_BYTES } from './portfolio.js';
+import { validateSkills, listSkills, saveSkills, SKILLS_BODY_BYTES } from './skills.js';
 import { handleChats, chatHistory, saveExchange, folderMemory } from './chats.js';
 import { parseCommand, handleCommand, shouldLearn, saveConversation, pruneLearned, LEARNED_SOURCE } from './learn.js';
 import {
@@ -231,6 +232,16 @@ async function route(request, env, ctx) {
     if (row.scope !== 'owner') throw new HttpError(403, 'owner_only', 'Saved chats need an owner key.');
     const [status, body] = await handleChats(request, env, path, method, readJson);
     return json(body, status);
+  }
+
+  // Owner-only: saved skills, shared by the chat page and the extension. POST replaces the whole list.
+  if (path === '/v1/skills') {
+    const row = await authenticate(request, env.DB);
+    if (row.scope !== 'owner') throw new HttpError(403, 'owner_only', 'Skills need an owner key.');
+    if (method === 'GET') return json({ skills: await listSkills(env.DB) });
+    if (method !== 'POST') throw new HttpError(405, 'method_not_allowed', 'Use GET or POST.');
+    const skills = validateSkills(await readJson(request, SKILLS_BODY_BYTES));
+    return json({ saved: true, skills: await saveSkills(env.DB, skills) });
   }
 
   // Owner-only: saved facts.

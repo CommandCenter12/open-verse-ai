@@ -121,7 +121,7 @@ export async function saveExchange(db, chat, question, result, isFirst, attachme
     sources: result.sources, calculations: result.calculations, live_data: result.live_data,
     memory_sources: result.memory_sources, original_answer: result.original_answer,
     fallback_from: result.fallback_from, disclaimer: result.disclaimer, note: result.note,
-    contributors: result.contributors, candidates: result.candidates, combined_by: result.combined_by,
+    contributors: result.contributors, candidates: result.candidates, combined_by: result.combined_by, skill: result.skill,
   };
   await db.batch([
     db.prepare('INSERT INTO chat_messages (chat_id, role, content, meta, created_at) VALUES (?, ?, ?, ?, ?)')

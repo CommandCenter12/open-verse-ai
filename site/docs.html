@@ -33,6 +33,7 @@
     <tr><td><code>POST /v1/folders</code> · <code>PATCH</code> · <code>DELETE /v1/folders/{id}</code></td><td>Owner</td><td>Create, rename, delete folders (chats in a deleted folder are kept).</td></tr>
     <tr><td><code>GET /v1/models</code></td><td>No</td><td>The open-weight models available and the automatic fallback order.</td></tr>
     <tr><td><code>GET /v1/memory/facts</code> · <code>DELETE /v1/memory/facts/{id}</code></td><td>Owner</td><td>List or delete saved facts; shows how many conversations were learned.</td></tr>
+    <tr><td><code>GET /v1/skills</code> · <code>POST /v1/skills</code></td><td>Owner</td><td>Read or replace your saved skills (<code>{ "skills": [{ "id", "name", "instructions", "enabled" }] }</code>, up to 30). Shared by the chat page and the extension.</td></tr>
     <tr><td><code>POST /v1/memory/search</code></td><td>Owner</td><td>Show which personal-memory chunks a question would retrieve. Public keys get <code>403 owner_only</code>.</td></tr>
     <tr><td><code>DELETE /v1/keys/current</code></td><td>Yes</td><td>Revoke the key used for this request. Not allowed with a passkey session.</td></tr>
     <tr><td><code>POST /v1/passkeys/register/options</code> · <code>/verify</code></td><td>Owner key</td><td>Register a passkey (Touch ID, Face ID, Windows Hello, security key) for the owner key. Must be called from the portal origin.</td></tr>
