@@ -184,6 +184,7 @@
   let ownerKey = null;
   let idleTimer = null;
   const listeners = [];
+  const lockListeners = [];
   function startSession(key) {
     ownerKey = key;
     lsSet(LS.fails, null);
@@ -198,6 +199,7 @@
     ownerKey = null;
     clearTimeout(idleTimer);
     document.documentElement.classList.add('ova-locked');
+    lockListeners.forEach((fn) => { try { fn(); } catch { /* ignore */ } });
     render();
   }
   function bumpIdle() {
@@ -386,7 +388,34 @@
     });
   }
 
-  window.OVA = { key: () => ownerKey, lock, onUnlock: (fn) => { listeners.push(fn); if (ownerKey) fn(ownerKey); } };
+  // "Show owner key" on the portal: asks for the passcode again (and Touch ID too when two-step
+  // is on) and decrypts the key from this browser's own vault. Nothing is sent anywhere, and the
+  // same wrong-try backoff as the lock screen applies. Resolves to the key, or null if cancelled.
+  async function revealKey() {
+    if (!ownerKey) throw new Error('Unlock first.');
+    const left = waitLeft();
+    if (left) throw new Error(`Too many wrong passcodes. Try again in ${left}s.`);
+    const twoStep = (lsGet(LS.vault) || {}).v === 2;
+    const pin = await askPin(twoStep ? 'Enter your passcode, then touch the sensor, to show your owner key' : 'Enter your passcode to show your owner key');
+    if (!pin) return null;
+    try {
+      const key = await openVault(pin);
+      lsSet(LS.fails, null);
+      return key;
+    } catch (e) {
+      if (e.name === 'NotAllowedError') throw new Error('Touch ID was cancelled. The key stays hidden.');
+      if (e.name === 'NoPrfError') throw e;
+      recordFail();
+      const l = waitLeft();
+      throw new Error((twoStep ? 'Passcode or fingerprint didn\'t match.' : 'Wrong passcode.') + (l ? ` Wait ${l}s.` : ''));
+    }
+  }
+
+  window.OVA = {
+    key: () => ownerKey, lock, revealKey,
+    onUnlock: (fn) => { listeners.push(fn); if (ownerKey) fn(ownerKey); },
+    onLock: (fn) => { lockListeners.push(fn); },
+  };
 
   function boot() {
     ssClear();

@@ -52,6 +52,18 @@
     </div>
   </section>
 
+  <section class="card" aria-labelledby="owner-h">
+    <h2 id="owner-h" style="margin-top:0">Your owner key</h2>
+    <p class="meta">Saved only in this browser, encrypted with your passcode. Showing it asks for your passcode again.</p>
+    <div class="keybox" id="ownerkey">Locked</div>
+    <div class="row">
+      <button class="secondary" id="ownerkey-show" hidden>Show owner key</button>
+      <button class="secondary" id="ownerkey-copy" hidden>Copy</button>
+      <button class="secondary" id="ownerkey-hide" hidden>Hide</button>
+    </div>
+    <div class="status" id="ownerkey-status" role="status"></div>
+  </section>
+
   <section class="card" aria-labelledby="create-h">
     <h2 id="create-h" style="margin-top:0">Create a public key</h2>
     <label for="label">Label (optional)</label>
@@ -69,4 +81,5 @@
 <script src="assets/portal.js"></script>
 <footer><div class="wrap">MIT licensed · Cited answers come from the repo&#39;s <code>knowledge/</code> folder; general answers are AI-generated · Finance content is educational, not advice.</div></footer>
 <script src="assets/lock.js"></script>
+<script src="assets/owner-key.js"></script>
 </body></html>
