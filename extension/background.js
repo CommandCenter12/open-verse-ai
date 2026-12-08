@@ -3,7 +3,7 @@
 importScripts('page-tools.js', 'gdocs.js', 'agent-tools.js');
 
 const DEFAULT_API = 'https://open-verse-ai.boukeilehm.workers.dev';
-const UNLOCK_MS = 15 * 60 * 1000, MAX_ELEMENTS = 400, MAX_DOC_CHARS = 30000;
+const MAX_ELEMENTS = 400, MAX_DOC_CHARS = 30000;
 const DOCS_API = 'https://docs.googleapis.com/v1/documents/';
 // Docs: read and edit your Docs. Drive metadata (read-only): find a Doc by its title (search_docs).
 const SCOPE = 'https://www.googleapis.com/auth/documents https://www.googleapis.com/auth/drive.metadata.readonly';
@@ -19,7 +19,7 @@ const session = chrome.storage.session, store = chrome.storage.local;
 
 async function ownerKey() {
   const s = await session.get(['key', 'at']);
-  if (!s.key || Date.now() - (s.at || 0) > UNLOCK_MS) throw new Error('Locked. Open the extension and unlock first.');
+  if (!s.key) throw new Error('Locked. Open the extension and unlock first.'); // stays unlocked until Lock
   await session.set({ at: Date.now() });
   return s.key;
 }

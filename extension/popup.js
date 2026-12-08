@@ -3,14 +3,15 @@
 //   tools on its own (read this tab, web search, portfolio, memory, Google Docs, edit this page), and asks
 //   you before overwriting a doc or saving memory after it read outside text.
 // - Owner key encrypted with a passcode (5+ characters) (PBKDF2-SHA256 600k → AES-GCM), stored in chrome.storage.local.
-// - While unlocked, the key sits in chrome.storage.session (memory only, gone when Chrome closes) for 15 minutes.
+// - While unlocked, the key sits in chrome.storage.session (memory only, gone when Chrome closes) until you press Lock.
+// - Touch ID / Face ID (bio.js) can unlock instead of the passcode; unlock.html does the same in a tab if the side panel can't show it.
 // - The page is read ONLY when you ask (activeTab + scripting), and sent as an attachment the API treats as data.
 // - "Edit page" asks the API for a list of checked edit actions and applies them (background.js). Google Docs
 //   are read through Docs' export link and edited through the Google Docs API (your own Google sign-in).
 // - Skills: saved instructions (chrome.storage.local, synced with the chat page via /v1/skills) sent with a question or edit when you turn one on.
 (() => {
   const DEFAULT_API = 'https://open-verse-ai.boukeilehm.workers.dev';
-  const ITER = 600000, UNLOCK_MS = 15 * 60 * 1000;
+  const ITER = 600000;
   const KEY_RE = /^ova_[A-Za-z0-9_-]{43}$/;
   const $ = (s) => document.querySelector(s);
   const enc = new TextEncoder(), dec = new TextDecoder();
@@ -54,9 +55,8 @@
     if (cfg.apiBase) apiBase = cfg.apiBase; // only set for local testing
     if (!cfg.vault) return show('setup');
     const s = await session.get(['key', 'at']);
-    if (s.key && Date.now() - (s.at || 0) < UNLOCK_MS) { ownerKey = s.key; await session.set({ at: Date.now() }); return enterMain(); }
-    await session.remove(['key', 'at']);
-    show('locked');
+    if (s.key) { ownerKey = s.key; await session.set({ at: Date.now() }); return enterMain(); } // unlocked until Lock
+    await showLocked();
   }
   async function enterMain() {
     show('main');
@@ -165,7 +165,7 @@
         chat.push({ role: 'assistant', content: m.answer || 'No answer.', sources: m.sources, model: m.model, steps: m.steps }); status(''); await finish(); renderChat();
         if (m.edited && m.edited.web) { undoTab = m.edited.tabId; $('#edit-summary').textContent = 'Changed this page.'; $('#edit-meta').textContent = 'Only on your screen until the page reloads.'; $('#undo').hidden = false; $('#edit-result').hidden = false; }
       }
-      else if (m.type === 'error') { chat.pop(); status(m.error, 'err'); $('#question').value = raw; await finish(); renderChat(); if (/Unlock again|Locked/.test(m.error)) { await session.remove(['key', 'at']); show('locked'); } }
+      else if (m.type === 'error') { chat.pop(); status(m.error, 'err'); $('#question').value = raw; await finish(); renderChat(); if (/Unlock again|Locked/.test(m.error)) { await session.remove(['key', 'at']); showLocked(); } }
     });
     port.onDisconnect.addListener(() => {
       if (!running) return;
@@ -193,7 +193,7 @@
   async function apiCall(path, method) {
     const r = await fetch(apiBase + path, { method, headers: { Authorization: 'Bearer ' + ownerKey } });
     const d = await r.json().catch(() => ({}));
-    if (r.status === 401) { await session.remove(['key', 'at']); show('locked'); throw new Error('Session ended. Unlock again.'); }
+    if (r.status === 401) { await session.remove(['key', 'at']); showLocked(); throw new Error('Session ended. Unlock again.'); }
     if (!r.ok) throw new Error((d.error && d.error.message) || `Request failed (HTTP ${r.status}).`);
     return d;
   }
@@ -367,10 +367,55 @@
   }
   $('#unlock').addEventListener('click', unlock);
   $('#pin').addEventListener('keydown', (e) => { if (e.key === 'Enter') unlock(); });
-  $('#lock').addEventListener('click', async () => { ownerKey = null; await session.remove(['key', 'at']); status('Locked.'); show('locked'); });
+  $('#lock').addEventListener('click', async () => { ownerKey = null; await session.remove(['key', 'at']); status('Locked.'); await showLocked(); });
   $('#forget').addEventListener('click', async () => {
     if (!confirm('Remove the saved key from this extension? You will need your owner key to set it up again.')) return;
-    await store.remove(['vault', 'fails', 'until']); await session.remove(['key', 'at']); status(''); show('setup');
+    await OVABio.disable(); await store.remove(['vault', 'fails', 'until']); await session.remove(['key', 'at']); status(''); show('setup');
+  });
+
+  // ---------- Touch ID / Face ID ----------
+  async function showLocked() {
+    show('locked');
+    const on = await OVABio.enabled();
+    $('#bio-unlock-box').hidden = !on;
+    if (on) setTimeout(() => $('#bio-unlock').focus(), 40);
+  }
+  const openUnlockTab = (mode) => chrome.tabs.create({ url: chrome.runtime.getURL('unlock.html' + (mode ? '?mode=' + mode : '')) });
+  $('#bio-unlock').addEventListener('click', async () => {
+    $('#bio-unlock').disabled = true; status('Waiting for Touch ID…');
+    try {
+      ownerKey = await OVABio.unlock();
+      await store.set({ fails: 0, until: 0 }); await session.set({ key: ownerKey, at: Date.now() });
+      status(''); enterMain();
+    } catch (e) {
+      // Some Chrome versions won't show the Touch ID sheet over a side panel: hand off to a tab.
+      if (e && (e.name === 'NotSupportedError' || e.name === 'SecurityError')) { status('Opening Touch ID in a tab…'); openUnlockTab(); }
+      else status(OVABio.explain(e), 'err');
+    } finally { $('#bio-unlock').disabled = false; }
+  });
+  $('#bio-tab').addEventListener('click', () => openUnlockTab());
+  async function showBio() {
+    const { bio } = await store.get('bio');
+    $('#bio-state').textContent = bio ? `On (${bio.method === 'prf' ? 'passkey secret' : 'key kept in this browser'}), since ${String(bio.at || '').slice(0, 10)}.` : 'Off.';
+    $('#bio-on').hidden = $('#bio-on-tab').hidden = Boolean(bio); $('#bio-off').hidden = !bio;
+  }
+  $('#bio-setup').addEventListener('toggle', showBio);
+  $('#bio-on').addEventListener('click', async () => {
+    $('#bio-on').disabled = true; status('Waiting for Touch ID…');
+    try { await OVABio.enroll(ownerKey); status('Touch ID is on.', 'ok'); }
+    catch (e) {
+      if (e && (e.name === 'NotSupportedError' || e.name === 'SecurityError')) { status('Opening Touch ID setup in a tab…'); openUnlockTab('enroll'); }
+      else status(OVABio.explain(e), 'err');
+    } finally { $('#bio-on').disabled = false; showBio(); }
+  });
+  $('#bio-on-tab').addEventListener('click', () => openUnlockTab('enroll'));
+  $('#bio-off').addEventListener('click', async () => { await OVABio.disable(); status('Touch ID is off. Use your passcode to unlock.', 'ok'); showBio(); });
+  // Unlocked or locked from another place (the unlock tab, another window): follow it.
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes.bio) showBio();
+    if (area !== 'session' || !changes.key) return;
+    if (changes.key.newValue && !ownerKey && !$('#locked').hidden) { ownerKey = changes.key.newValue; status(''); enterMain(); }
+    else if (!changes.key.newValue && ownerKey) { ownerKey = null; showLocked(); }
   });
 
   // ---------- reading the page ----------

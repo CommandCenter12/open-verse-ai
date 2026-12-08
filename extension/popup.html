@@ -32,6 +32,10 @@
     <label for="pin">Enter your passcode</label>
     <input id="pin" class="pin" type="password" maxlength="64" autocomplete="off">
     <button id="unlock">Unlock</button>
+    <div id="bio-unlock-box" hidden>
+      <button id="bio-unlock">Unlock with Touch ID / Face ID</button>
+      <button class="link" id="bio-tab">Touch ID didn't appear? Unlock in a tab</button>
+    </div>
     <button class="link" id="forget">Forget saved key</button>
   </section>
 
@@ -92,6 +96,13 @@
       <div class="row"><button class="small" id="all-tabs">Allow reading any tab</button><button class="ghost small" id="all-tabs-off" hidden>Turn off</button></div>
     </details>
 
+    <details id="bio-setup">
+      <summary>Touch ID / Face ID</summary>
+      <p class="muted">Unlock with your fingerprint or face instead of typing the passcode. The extension stays unlocked until you press Lock (or quit Chrome). Your passcode keeps working.</p>
+      <p class="muted small-print" id="bio-state">Off.</p>
+      <div class="row"><button class="small" id="bio-on">Turn on Touch ID</button><button class="ghost small" id="bio-off" hidden>Turn off</button><button class="link" id="bio-on-tab">Set up in a tab</button></div>
+    </details>
+
     <details id="gdocs-setup">
       <summary>Google Docs</summary>
       <p class="muted">Reading the open Google Doc works without this. To let the AI find, read, create and edit your Docs, it uses the official Google Docs and Drive APIs with your own Google sign-in. One-time setup is in the extension README. It asks you before overwriting anything.</p>
@@ -106,6 +117,7 @@
   <script src="page-tools.js"></script>
   <script src="gdocs.js"></script>
   <script src="agent-tools.js"></script>
+  <script src="bio.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>
