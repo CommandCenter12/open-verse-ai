@@ -89,3 +89,59 @@ test('"edit this doc" on an open Google Doc works on that doc, not search_docs',
   const r2 = await post({ messages: [{ role: 'user', content: 'find my doc called biology notes' }], client_tools: CLIENT_TOOL_NAMES, model: 'llama4', tab: { title: 'Dogs', url: docUrl } });
   assert.deepEqual(r2.calls.map((c) => c.name), ['search_docs']);
 });
+
+async function ownerSetup(replies) {
+  const DB = d1();
+  const calls = [];
+  const AI = { run: async (model, input) => { calls.push({ model, input }); const r = replies[calls.length - 1] ?? text('done'); return typeof r === 'function' ? r(model) : r; } };
+  const env = { DB, AI, IP_SALT: 't', REPO_URL: 'x', ALLOWED_ORIGINS: '' };
+  const k = generateKey();
+  DB.raw.prepare('INSERT INTO api_keys (key_hash, prefix, created_at, scope, label) VALUES (?, ?, ?, ?, ?)').run(await sha256Hex(k), k.slice(0, 12), new Date().toISOString(), 'owner', null);
+  const post = async (body) => (await worker.fetch(new Request('http://api.test/v1/agent', { method: 'POST', headers: { Authorization: `Bearer ${k}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }), env, { waitUntil: () => {} })).json();
+  return { calls, post };
+}
+const DOC = '1zLYo8lx7QJ1p-NZ69qybxz84jXu9fT2Yrj8aHIXYNC4';
+const docTab = { title: 'Dogs - Google Docs', url: `https://docs.google.com/document/d/${DOC}/edit` };
+const msgs = [{ role: 'user', content: 'Write on the doc about why dogs are the best' }];
+
+test('auto agent turns use Qwen (native tool calls) first', async () => {
+  const { calls, post } = await ownerSetup([{ tool_calls: [{ name: 'read_current_tab', arguments: {} }] }]);
+  const r = await post({ messages: msgs, client_tools: CLIENT_TOOL_NAMES, tab: docTab });
+  assert.equal(calls[0].model, '@cf/qwen/qwen3.8-27b');
+  assert.deepEqual(r.calls.map((c) => c.name), ['read_current_tab']);
+});
+
+test('a bare edit_doc(...) line followed by a fake "edit has been made" runs the edit', async () => {
+  const { post } = await ownerSetup([text(`edit_doc(doc_id="${DOC}", text="Dogs are loyal.")\nThe edit has been made to the Google Doc.`)]);
+  const r = await post({ messages: msgs, client_tools: CLIENT_TOOL_NAMES, tab: docTab, model: 'llama4' });
+  assert.equal(r.done, false);
+  assert.deepEqual(r.calls.map((c) => [c.name, c.args]), [['edit_doc', { doc_id: DOC, text: 'Dogs are loyal.', mode: 'append' }]]);
+});
+
+test('"I edited it" with no tool run is retried with Qwen, then never shown as done', async () => {
+  // Retry works: Qwen calls the tool.
+  let s = await ownerSetup([text('The edit has been made to the Google Doc.'), { tool_calls: [{ name: 'edit_doc', arguments: { text: 'Dogs are loyal.' } }] }]);
+  let r = await s.post({ messages: msgs, client_tools: CLIENT_TOOL_NAMES, tab: docTab, model: 'llama4' });
+  assert.equal(s.calls[1].model, '@cf/qwen/qwen3.8-27b');
+  assert.match(s.calls[1].input.messages[0].content, /NO tool ran/);
+  assert.deepEqual(r.calls.map((c) => [c.name, c.args.mode]), [['edit_doc', 'append']]);
+  // Still lying: the user gets an honest answer.
+  s = await ownerSetup([text("I've added a section about dogs to your doc."), text('Done! The document has been updated.'), text('Done.'), text('The edit has been made.')]);
+  r = await s.post({ messages: msgs, client_tools: CLIENT_TOOL_NAMES, tab: docTab, model: 'llama4' });
+  assert.equal(r.done, true);
+  assert.match(r.answer, /didn't change anything/);
+  // A real, successful edit this turn makes the same words true.
+  s = await ownerSetup([text("I've added a section about dogs to your doc.")]);
+  r = await s.post({ messages: msgs, client_tools: CLIENT_TOOL_NAMES, tab: docTab, steps: [{ name: 'edit_doc', args: { mode: 'append', text: 'x' }, result: { edited: true } }] });
+  assert.match(r.answer, /added a section/);
+  // A failed edit doesn't count.
+  s = await ownerSetup([text('The edit has been made.'), text('The edit has been made.'), text('x'), text('x')]);
+  r = await s.post({ messages: msgs, client_tools: CLIENT_TOOL_NAMES, tab: docTab, steps: [{ name: 'edit_doc', args: { mode: 'append', text: 'x' }, result: { error: 'Google sign-in expired.' } }] });
+  assert.match(r.answer, /didn't change anything/);
+});
+
+test('the open doc id reaches the prompt from the tab URL, or from read_current_tab', async () => {
+  const s = await ownerSetup([text('ok')]);
+  await s.post({ messages: msgs, client_tools: CLIENT_TOOL_NAMES, steps: [{ name: 'read_current_tab', args: {}, result: { kind: 'google_doc', doc_id: DOC, title: 'Dogs', text: 'hi' } }] });
+  assert.match(s.calls[0].input.messages[0].content, new RegExp(`current tab IS a Google Doc \\(doc_id ${DOC}\\)`));
+});
