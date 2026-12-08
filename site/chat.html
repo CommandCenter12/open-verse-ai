@@ -8,7 +8,7 @@
 <title>Open Verse Ai Chat</title>
 <meta name="description" content="Chat with Open Verse Ai: saved chats, folders, pins, file uploads, model choice and memory.">
 <script>document.documentElement.classList.add('ova-locked')</script>
-<link rel="stylesheet" href="assets/chat.css?v=2">
+<link rel="stylesheet" href="assets/chat.css?v=3">
 <link rel="stylesheet" href="assets/lock.css?v=2">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@highlightjs/cdn-assets@11.9.0/styles/github-dark.min.css" integrity="sha384-wH75j6z1lH97ZOpMOInqhgKzFkAInZPPSPlZpYKYTOqsaizPvhQZmAtLcPKXpLyH" crossorigin="anonymous">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" integrity="sha384-nB0miv6/jRmo5UMMR1wu3Gz6NLsoTkbqJghGIsx//Rlm+ZU03BU6SQNC66uf4l5+" crossorigin="anonymous">
@@ -22,14 +22,17 @@
     <button class="rail-btn" id="rail-new" title="New chat" aria-label="New chat">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
     </button>
-    <button class="rail-btn" id="rail-search" title="Search chats" aria-label="Search chats">
+    <button class="rail-btn" id="rail-search" data-view="search" title="Search chats" aria-label="Search chats">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
     </button>
-    <button class="rail-btn" id="rail-chats" title="Chats" aria-label="Show chats">
+    <button class="rail-btn" id="rail-chats" data-view="chats" title="Chats" aria-label="Chats">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.4A8 8 0 1 1 21 12Z"/></svg>
     </button>
-    <button class="rail-btn" id="rail-folders" title="Folders" aria-label="Show folders">
+    <button class="rail-btn" id="rail-library" data-view="library" title="Library: pinned chats and folders" aria-label="Library">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4h4v16H4zM10 4h4v16h-4zM16.5 4.5l3.8 1-3.6 14.6-3.8-1z"/></svg>
+    </button>
+    <button class="rail-btn" id="rail-skills" data-view="skills" title="Skills" aria-label="Skills">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9Z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8Z"/></svg>
     </button>
     <div class="rail-spacer"></div>
     <a class="rail-btn" href="portal.html" title="API keys" aria-label="API keys">
@@ -38,15 +41,21 @@
     <div class="avatar" id="avatar" title="You">•</div>
   </nav>
 
-  <!-- Chat list panel (opens from the rail) -->
-  <aside class="sidebar" id="sidebar" aria-label="Chats">
+  <!-- Side panel (opens from the rail): one view at a time, Chats, Search, Library or Skills -->
+  <aside class="sidebar" id="sidebar" aria-label="Side panel">
     <div class="side-top">
-      <span class="side-title">Chats</span>
+      <span class="side-title" id="side-title">Chats</span>
       <button class="icon-btn" id="collapse" title="Close panel" aria-label="Close panel">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
       </button>
     </div>
-    <div class="side-search"><input id="search" type="search" placeholder="Search chats" aria-label="Search chats"></div>
+    <div class="side-tabs" role="tablist" aria-label="Panel views">
+      <button type="button" role="tab" data-view="chats">Chats</button>
+      <button type="button" role="tab" data-view="search">Search</button>
+      <button type="button" role="tab" data-view="library">Library</button>
+      <button type="button" role="tab" data-view="skills">Skills</button>
+    </div>
+    <div class="side-search" id="search-box" hidden><input id="search" type="search" placeholder="Search chats and folders" aria-label="Search chats"></div>
     <button class="new-chat" id="new-chat">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
       New chat
@@ -81,6 +90,7 @@
 
     <form class="composer" id="composer" autocomplete="off">
       <div class="pill" id="pill">
+        <div class="chips" id="skills-on" hidden></div>
         <div class="chips" id="chips" hidden></div>
         <div class="pill-row">
           <button type="button" class="pill-btn" id="plus" title="Add files and more" aria-label="Add files and more" aria-haspopup="menu">
@@ -122,7 +132,7 @@
 <script src="https://cdn.jsdelivr.net/npm/@highlightjs/cdn-assets@11.9.0/highlight.min.js" integrity="sha384-F/bZzf7p3Joyp5psL90p/p89AZJsndkSoGwRpXcZhleCWhd8SnRuoYo4d0yirjJp" crossorigin="anonymous"></script>
 <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" integrity="sha384-7zkQWkzuo3B5mTepMUcHkMB5jZaolc2xDwL6VFqjFALcbeS9Ggm/Yr2r3Dy4lfFg" crossorigin="anonymous"></script>
 <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" integrity="sha384-43gviWU0YVjaDtb/GhzOouOXtZMP/7XUzwPTstBeZFe/+rCMvRwr4yROQP43s0Xk" crossorigin="anonymous"></script>
-<script src="assets/chat.js?v=3"></script>
+<script src="assets/chat.js?v=4"></script>
 <script src="assets/lock.js?v=2"></script>
 </body>
 </html>

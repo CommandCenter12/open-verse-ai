@@ -1,5 +1,7 @@
 // Open Verse Ai chat page: saved chats (D1 via the Worker), folders, pins, model choice,
 // memory toggle, markdown/code/math rendering. Needs the unlocked owner key from lock.js.
+// Side panel views: Chats (by date), Search, Library (pinned + folders) and Skills (saved
+// instructions synced with the Chrome extension through /v1/skills, cached in localStorage).
 (() => {
   const API = window.OVA_CONFIG.API_BASE.replace(/\/$/, '');
   const $ = (s, r = document) => r.querySelector(s);
@@ -14,7 +16,7 @@
     for (const k of kids) if (k != null) n.append(k);
     return n;
   };
-  const LS = { sideOpen: 'ova.chat.sideOpen', closedFolders: 'ova.chat.closedFolders', model: 'ova.chat.model', memory: 'ova.chat.memory' };
+  const LS = { sideOpen: 'ova.chat.sideOpen', view: 'ova.chat.view', closedFolders: 'ova.chat.closedFolders', model: 'ova.chat.model', memory: 'ova.chat.memory', skills: 'ova.chat.skills' };
   const lsGet = (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } };
   const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* ignore */ } };
 
@@ -25,7 +27,11 @@
   };
   const prettyModel = (m) => MODEL_NAMES[m] || m || '';
 
-  const state = { folders: [], chats: [], activeId: null, pendingFolder: null, busy: false, closed: new Set(lsGet(LS.closedFolders, [])), query: '', files: [], think: false };
+  const VIEWS = { chats: 'Chats', search: 'Search', library: 'Library', skills: 'Skills' };
+  const state = { folders: [], chats: [], activeId: null, pendingFolder: null, busy: false, closed: new Set(lsGet(LS.closedFolders, [])), query: '', files: [], think: false,
+    view: VIEWS[lsGet(LS.view, 'chats')] ? lsGet(LS.view, 'chats') : 'chats', skills: lsGet(LS.skills, []), skillsSynced: false, skillsNote: '', editing: null };
+  const MAX_SKILLS = 30, MAX_SKILL_NAME = 60, MAX_SKILL_CHARS = 4000;
+  const app = $('#app');
   const MAX_FILE_CHARS = 15000, MAX_TOTAL_CHARS = 40000, MAX_FILES = 5, MAX_PDF_PAGES = 40;
 
   // ---------- API ----------
@@ -70,43 +76,173 @@
   function section(title, kids, action) {
     return el('div', { class: 'sec' }, el('div', { class: 'sec-head' }, el('span', { text: title }), action || null), ...kids);
   }
+  const note = (text) => el('div', { class: 'empty-note', text });
+  function folderNode(f, kids) {
+    const closed = state.closed.has(f.id);
+    const head = el('div', { class: 'item', role: 'button', tabindex: '0', 'aria-expanded': String(!closed) },
+      el('svg', { class: 'chev', width: '12', height: '12', viewBox: '0 0 24 24' }),
+      el('span', { 'aria-hidden': 'true', text: '📁' }),
+      el('span', { class: 't', text: f.name }),
+      el('button', { class: 'icon-btn more', title: `New chat in ${f.name}`, 'aria-label': `New chat in ${f.name}`, onclick: (e) => { e.stopPropagation(); newChat(f.id); } }, el('span', { text: '+' })),
+      el('button', { class: 'icon-btn more', 'aria-label': `Options for folder ${f.name}`, onclick: (e) => { e.stopPropagation(); folderMenu(f, e.currentTarget); } }, dots()));
+    head.querySelector('.chev').innerHTML = '<path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>';
+    const toggle = () => { closed ? state.closed.delete(f.id) : state.closed.add(f.id); lsSet(LS.closedFolders, [...state.closed]); renderSidebar(); };
+    head.addEventListener('click', toggle);
+    head.addEventListener('keydown', (e) => { if (e.key === 'Enter') toggle(); });
+    return el('div', { class: 'folder' + (closed ? ' closed' : '') }, head,
+      el('div', { class: 'kids' }, ...(kids.length ? kids.map(chatItem) : [note('No chats yet')])));
+  }
+  // Chats: every chat, newest first, grouped by day.
+  function chatsView(list) {
+    const groups = new Map();
+    for (const c of state.chats) { const g = dayGroup(c.updated_at); if (!groups.has(g)) groups.set(g, []); groups.get(g).push(c); }
+    const kids = [];
+    for (const [g, cs] of groups) kids.push(el('div', { class: 'group-label', text: g }), ...cs.map(chatItem));
+    list.append(kids.length ? el('div', { class: 'sec' }, ...kids) : note('Your chats will show up here.'));
+  }
+  // Search: chat titles and folder names.
+  function searchView(list) {
+    if (!state.query) { list.append(note('Type to search your chats by title or folder.')); return; }
+    const q = state.query.toLowerCase();
+    const folderHits = new Set(state.folders.filter((f) => f.name.toLowerCase().includes(q)).map((f) => f.id));
+    const hits = state.chats.filter((c) => c.title.toLowerCase().includes(q) || folderHits.has(c.folder_id));
+    list.append(section(`${hits.length} result${hits.length === 1 ? '' : 's'} for "${state.query}"`, hits.length ? hits.map(chatItem) : [note('No chats match.')]));
+  }
+  // Library: what you kept, pinned chats and folders.
+  function libraryView(list) {
+    const pinned = state.chats.filter((c) => c.pinned);
+    list.append(section('Pinned', pinned.length ? pinned.map(chatItem) : [note('Pin a chat from its ⋯ menu to keep it here.')]));
+    const folders = state.folders.map((f) => folderNode(f, state.chats.filter((c) => c.folder_id === f.id)));
+    list.append(section('Folders', folders.length ? folders : [note('Make folders like "Math" to group chats.')],
+      el('button', { class: 'link-btn', onclick: () => createFolder().catch(toastErr) }, el('span', { text: '+ New folder' }))));
+  }
   function renderSidebar() {
     const list = $('#side-list');
     list.replaceChildren();
-    if (state.query) {
-      const q = state.query.toLowerCase();
-      const hits = state.chats.filter((c) => c.title.toLowerCase().includes(q));
-      list.append(section(`Results for "${state.query}"`, hits.length ? hits.map(chatItem) : [el('div', { class: 'empty-note', text: 'No chats match.' })]));
-      return;
-    }
-    const pinned = state.chats.filter((c) => c.pinned);
-    if (pinned.length) list.append(section('Pinned', pinned.map(chatItem)));
-
-    const folderNodes = state.folders.map((f) => {
-      const kids = state.chats.filter((c) => c.folder_id === f.id && !c.pinned);
-      const closed = state.closed.has(f.id);
-      const head = el('div', { class: 'item', role: 'button', tabindex: '0', 'aria-expanded': String(!closed) },
-        el('svg', { class: 'chev', width: '12', height: '12', viewBox: '0 0 24 24' }),
-        el('span', { 'aria-hidden': 'true', text: '📁' }),
-        el('span', { class: 't', text: f.name }),
-        el('button', { class: 'icon-btn more', title: `New chat in ${f.name}`, 'aria-label': `New chat in ${f.name}`, onclick: (e) => { e.stopPropagation(); newChat(f.id); } }, el('span', { text: '+' })),
-        el('button', { class: 'icon-btn more', 'aria-label': `Options for folder ${f.name}`, onclick: (e) => { e.stopPropagation(); folderMenu(f, e.currentTarget); } }, dots()));
-      head.querySelector('.chev').innerHTML = '<path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>';
-      const toggle = () => { closed ? state.closed.delete(f.id) : state.closed.add(f.id); lsSet(LS.closedFolders, [...state.closed]); renderSidebar(); };
-      head.addEventListener('click', toggle);
-      head.addEventListener('keydown', (e) => { if (e.key === 'Enter') toggle(); });
-      return el('div', { class: 'folder' + (closed ? ' closed' : '') }, head,
-        el('div', { class: 'kids' }, ...(kids.length ? kids.map(chatItem) : [el('div', { class: 'empty-note', text: 'No chats yet' })])));
+    const v = state.view;
+    $('#side-title').textContent = VIEWS[v];
+    $('#search-box').hidden = v !== 'search';
+    $('#new-chat').hidden = v === 'skills';
+    const open = app.classList.contains('side-open');
+    document.querySelectorAll('[data-view]').forEach((b) => {
+      const on = b.dataset.view === v && (open || b.closest('.side-tabs'));
+      b.classList.toggle('on', Boolean(on));
+      if (b.getAttribute('role') === 'tab') b.setAttribute('aria-selected', String(b.dataset.view === v));
     });
-    list.append(section('Folders', folderNodes.length ? folderNodes : [el('div', { class: 'empty-note', text: 'Make folders like "Math" to group chats.' })],
-      el('button', { class: 'link-btn', onclick: () => createFolder() }, el('span', { text: '+ New folder' }))));
+    if (v === 'search') searchView(list);
+    else if (v === 'library') libraryView(list);
+    else if (v === 'skills') skillsView(list);
+    else chatsView(list);
+  }
 
-    const recent = state.chats.filter((c) => !c.pinned && !c.folder_id);
-    const groups = new Map();
-    for (const c of recent) { const g = dayGroup(c.updated_at); if (!groups.has(g)) groups.set(g, []); groups.get(g).push(c); }
-    const recentKids = [];
-    for (const [g, cs] of groups) recentKids.push(el('div', { class: 'group-label', text: g }), ...cs.map(chatItem));
-    list.append(section('Recent', recentKids.length ? recentKids : [el('div', { class: 'empty-note', text: 'Your chats will show up here.' })]));
+  // ---------- skills ----------
+  // Same format as the extension: { id, name, instructions, enabled }. Turned-on skills are sent with
+  // every question as the owner-only "skill" field of /v1/ask; "/name question" uses one skill once.
+  const slug = (t) => String(t).toLowerCase().replace(/[^a-z0-9]+/g, '');
+  const newSkillId = () => (crypto.randomUUID ? crypto.randomUUID() : [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join(''));
+  const cleanName = (t) => String(t || '').replace(/[\r\n<>"]/g, ' ').trim().slice(0, MAX_SKILL_NAME);
+  async function loadSkills() {
+    try {
+      const d = await api('/v1/skills');
+      const local = state.skills;
+      if (!d.skills.length && local.length) {
+        // First sync from this browser: upload what was saved here before.
+        const r = await api('/v1/skills', { method: 'POST', body: { skills: local } });
+        state.skills = r.skills;
+      } else state.skills = d.skills;
+      state.skillsSynced = true; state.skillsNote = '';
+    } catch (err) {
+      state.skillsSynced = false;
+      state.skillsNote = `Saved in this browser only (${err.message})`;
+    }
+    lsSet(LS.skills, state.skills);
+    renderSkillsOn(); if (state.view === 'skills') renderSidebar();
+  }
+  async function storeSkills(next) {
+    const prev = state.skills;
+    state.skills = next; lsSet(LS.skills, next); renderSkillsOn(); renderSidebar();
+    try {
+      const r = await api('/v1/skills', { method: 'POST', body: { skills: next.map(({ id, name, instructions, enabled }) => ({ id, name, instructions, enabled })) } });
+      state.skills = r.skills; state.skillsSynced = true; state.skillsNote = '';
+    } catch (err) {
+      if (/^(Locked|Session ended)/.test(err.message)) { state.skills = prev; lsSet(LS.skills, prev); throw err; }
+      // Not reachable (or the API is older): keep it in this browser and sync on the next save.
+      state.skillsSynced = false; state.skillsNote = `Saved in this browser only (${err.message})`;
+    }
+    lsSet(LS.skills, state.skills); renderSkillsOn(); renderSidebar();
+  }
+  function skillForm(k) {
+    const name = el('input', { class: 'sk-name', maxlength: String(MAX_SKILL_NAME), placeholder: 'Name, e.g. Essay coach', 'aria-label': 'Skill name', value: k ? k.name : '' });
+    const text = el('textarea', { class: 'sk-text', rows: '6', maxlength: String(MAX_SKILL_CHARS), placeholder: 'Instructions, e.g. Give feedback on structure first, then grammar. Keep it under 200 words.', 'aria-label': 'Skill instructions' });
+    text.value = k ? k.instructions : '';
+    const count = el('span', { class: 'sk-count', text: `${text.value.length}/${MAX_SKILL_CHARS}` });
+    text.addEventListener('input', () => { count.textContent = `${text.value.length}/${MAX_SKILL_CHARS}`; });
+    const err = el('div', { class: 'sk-err', role: 'alert' });
+    const save = async () => {
+      const n = cleanName(name.value), ins = text.value.trim();
+      if (!n || !ins) { err.textContent = 'Give the skill a name and instructions.'; return; }
+      if (state.skills.some((x) => x.id !== (k && k.id) && slug(x.name) === slug(n))) { err.textContent = 'You already have a skill with that name.'; return; }
+      let next;
+      if (k) next = state.skills.map((x) => (x.id === k.id ? { ...x, name: n, instructions: ins } : x));
+      else {
+        if (state.skills.length >= MAX_SKILLS) { err.textContent = `You can save up to ${MAX_SKILLS} skills.`; return; }
+        next = [...state.skills, { id: newSkillId(), name: n, instructions: ins, enabled: true }];
+      }
+      state.editing = null;
+      try { await storeSkills(next); } catch (e) { toastErr(e); }
+    };
+    setTimeout(() => name.focus(), 0);
+    return el('div', { class: 'sk-form' }, name, text,
+      el('div', { class: 'sk-actions' }, count,
+        el('button', { type: 'button', class: 'ghost', onclick: () => { state.editing = null; renderSidebar(); } }, el('span', { text: 'Cancel' })),
+        el('button', { type: 'button', onclick: save }, el('span', { text: k ? 'Save changes' : 'Save skill' }))), err);
+  }
+  function skillsView(list) {
+    list.append(el('p', { class: 'sk-help', text: 'Skills are instructions you save once. Turned-on skills are used for every message; type /name at the start of a message to use one just once.' }));
+    const rows = state.skills.map((k) => {
+      if (state.editing === k.id) return skillForm(k);
+      const sw = el('button', { type: 'button', class: 'switch', role: 'switch', 'aria-checked': String(k.enabled !== false), 'aria-label': `Use ${k.name}`, title: k.enabled !== false ? 'On' : 'Off',
+        onclick: () => storeSkills(state.skills.map((x) => (x.id === k.id ? { ...x, enabled: x.enabled === false } : x))).catch(toastErr) }, el('i'));
+      return el('div', { class: 'item skill' + (k.enabled !== false ? ' on' : '') , title: k.instructions.slice(0, 300) },
+        sw, el('span', { class: 't', text: k.name }),
+        el('button', { class: 'icon-btn more', 'aria-label': `Options for ${k.name}`, onclick: (e) => { e.stopPropagation(); skillMenu(k, e.currentTarget); } }, dots()));
+    });
+    list.append(section('Your skills', rows.length ? rows : [note('No skills yet.')],
+      state.editing === 'new' ? null : el('button', { class: 'link-btn', onclick: () => { state.editing = 'new'; renderSidebar(); } }, el('span', { text: '+ New skill' }))));
+    if (state.editing === 'new') list.append(skillForm(null));
+    list.append(el('div', { class: 'sk-sync' + (state.skillsSynced ? ' ok' : ''), text: state.skillsSynced ? '✓ Synced with your account and the extension' : (state.skillsNote || 'Not synced yet') }));
+  }
+  function skillMenu(k, anchor) {
+    openMenu(anchor, [
+      mItem('Edit', () => { state.editing = k.id; renderSidebar(); }),
+      mItem(k.enabled !== false ? 'Turn off' : 'Turn on', () => storeSkills(state.skills.map((x) => (x.id === k.id ? { ...x, enabled: x.enabled === false } : x)))),
+      mItem('Use once in next message', () => { input.value = `/${slug(k.name)} ` + input.value.replace(/^\/\S+\s*/, ''); autosize(); input.focus(); }),
+      el('hr'),
+      mItem('Delete', async () => { if (!confirm(`Delete the skill "${k.name}"?`)) return; await storeSkills(state.skills.filter((x) => x.id !== k.id)); }, 'danger'),
+    ]);
+  }
+  // The chips above the composer show which skills are on; × turns one off.
+  function renderSkillsOn() {
+    const on = state.skills.filter((k) => k.enabled !== false);
+    const box = $('#skills-on');
+    box.hidden = !on.length;
+    box.replaceChildren(...on.map((k) => el('span', { class: 'chip skill-chip', title: k.instructions.slice(0, 200) },
+      el('span', { text: '✦' }), el('span', { class: 'n', text: k.name }),
+      el('button', { type: 'button', 'aria-label': `Turn off ${k.name}`, onclick: () => storeSkills(state.skills.map((x) => (x.id === k.id ? { ...x, enabled: false } : x))).catch(toastErr) }, el('span', { text: '×' })))));
+  }
+  // Picks the skill for a message: "/name rest" uses that skill once; otherwise all turned-on skills, merged.
+  function pickSkill(text) {
+    const m = /^\/(\S+)\s+([\s\S]+)$/.exec(text);
+    if (m) {
+      const k = state.skills.find((x) => slug(x.name) === slug(m[1])) || state.skills.find((x) => slug(x.name).startsWith(slug(m[1])));
+      if (k) return { skill: { name: k.name, instructions: k.instructions }, text: m[2].trim() };
+    }
+    const on = state.skills.filter((k) => k.enabled !== false);
+    if (!on.length) return { skill: null, text };
+    if (on.length === 1) return { skill: { name: on[0].name, instructions: on[0].instructions }, text };
+    const instructions = on.map((k) => `## ${k.name}\n${k.instructions}`).join('\n\n');
+    if (instructions.length > MAX_SKILL_CHARS) throw new Error(`Your turned-on skills are ${instructions.length.toLocaleString()} characters together; the limit is ${MAX_SKILL_CHARS.toLocaleString()}. Turn some off in Skills.`);
+    return { skill: { name: cleanName(on.map((k) => k.name).join(' + ')), instructions }, text };
   }
 
   // ---------- menus + modal ----------
@@ -224,6 +360,7 @@
     else if (meta.mode === 'live') badge('Live data');
     else if (meta.mode === 'memory') badge('Memory');
     if (meta.model) badge(prettyModel(meta.model));
+    if (meta.skill) badge('Skill: ' + meta.skill, 'mem');
     if (meta.fallback_from) badge(`Backup: ${prettyModel(meta.fallback_from)} was unavailable`, 'backup');
     if (meta.contributors) badge(meta.contributors.map((c) => `${prettyModel(c.model).split(' ')[0]} ${c.ok ? '✓' : '✗'}`).join(' · '));
     if (meta.calculations && meta.calculations.length) badge('Numbers computed exactly');
@@ -286,8 +423,11 @@
       scrollDown();
     } catch (err) { thread.replaceChildren(el('div', { class: 'msg ai' }, el('div', { class: 'err-text', text: err.message }))); }
   }
-  async function send(text) {
-    if (state.busy || !text.trim()) return;
+  async function send(raw) {
+    if (state.busy || !raw.trim()) return;
+    let picked;
+    try { picked = pickSkill(raw.trim()); } catch (err) { alert(err.message); return; }
+    const { skill } = picked, text = picked.text;
     state.busy = true; $('#send').disabled = true;
     setEmpty(false);
     const files = state.files.filter((f) => !f.loading);
@@ -302,7 +442,7 @@
       }
       const model = state.think ? 'qwen' : $('#model').value; // Think = the strongest reasoner alone
       const body = { question: text.slice(0, 500), chat_id: state.activeId, use_memory: $('#use-memory').checked, ...(model !== 'auto' ? { model } : {}),
-        ...(files.length ? { attachments: files.map((f) => ({ name: f.name, text: f.text })) } : {}) };
+        ...(files.length ? { attachments: files.map((f) => ({ name: f.name, text: f.text })) } : {}), ...(skill ? { skill } : {}) };
       const r = await api('/v1/ask', { method: 'POST', body });
       typing.replaceWith(aiMsg(r.answer || r.message || 'No answer.', r));
       await loadList();
@@ -342,27 +482,34 @@
   $('#new-chat').addEventListener('click', () => newChat());
 
   // ---------- panel open/close (rail on desktop, slide-over on phones) ----------
-  const app = $('#app');
   const mobile = () => matchMedia('(max-width: 820px)').matches;
-  function openSide(focusSearch = false) {
+  function openSide(view) {
+    if (view && VIEWS[view]) { state.view = view; lsSet(LS.view, view); }
     app.classList.add('side-open');
     if (mobile()) $('#scrim').hidden = false; else lsSet(LS.sideOpen, true);
-    if (focusSearch) setTimeout(() => $('#search').focus(), 50);
+    renderSidebar();
+    if (state.view === 'search') setTimeout(() => { $('#search').focus(); $('#search').select(); }, 50);
   }
   function closeSide(force = false) {
     if (!mobile() && !force) return;
     app.classList.remove('side-open'); $('#scrim').hidden = true;
     if (!mobile()) lsSet(LS.sideOpen, false);
+    renderSidebar();
+  }
+  // Each rail icon opens its own view; clicking the icon of the view that is open closes the panel.
+  function railView(view) {
+    if (app.classList.contains('side-open') && state.view === view) closeSide(true);
+    else openSide(view);
   }
   $('#collapse').addEventListener('click', () => closeSide(true));
   $('#open-side').addEventListener('click', () => openSide());
   $('#scrim').addEventListener('click', () => closeSide(true));
   $('#rail-new').addEventListener('click', () => newChat());
-  $('#rail-search').addEventListener('click', () => openSide(true));
-  $('#rail-chats').addEventListener('click', () => (app.classList.contains('side-open') ? closeSide(true) : openSide()));
-  $('#rail-folders').addEventListener('click', () => { openSide(); const h = [...document.querySelectorAll('.sec-head span')].find((x) => x.textContent === 'Folders'); if (h) h.scrollIntoView({ block: 'start' }); });
+  document.querySelectorAll('.rail-btn[data-view]').forEach((b) => b.addEventListener('click', () => railView(b.dataset.view)));
+  document.querySelectorAll('.side-tabs [data-view]').forEach((b) => b.addEventListener('click', () => openSide(b.dataset.view)));
   $('#search').addEventListener('input', () => { state.query = $('#search').value.trim(); renderSidebar(); });
   if (lsGet(LS.sideOpen, false) && !mobile()) app.classList.add('side-open');
+  renderSidebar(); renderSkillsOn();
 
   // ---------- + menu: files and memory ----------
   $('#plus').addEventListener('click', (e) => {
@@ -454,6 +601,7 @@
   addEventListener('load', () => {
     window.OVA.onUnlock(() => {
       loadList().catch((err) => $('#side-list').replaceChildren(el('div', { class: 'empty-note', text: err.message })));
+      loadSkills();
       // chat.html?chat=<id> opens that chat (used by the Chrome extension's "Continue in chat").
       const wanted = new URLSearchParams(location.search).get('chat');
       if (wanted && /^[a-f0-9]{16}$/.test(wanted)) openChat(wanted); else input.focus();

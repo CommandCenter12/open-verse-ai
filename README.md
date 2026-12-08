@@ -165,6 +165,10 @@ The Chrome extension's **Agent** tab (side panel) chains tools to finish a task,
 - Tool output is fenced as data. Once a turn has read a page, a doc or web results, a memory save needs a click in the panel. Doc overwrites (`replace_text`, `replace_all`) always need a click.
 - Each model call counts as one AI answer from the owner's priority pool. A turn uses at most 16 tool steps.
 
+## Saved skills (`/v1/skills`)
+
+Skills are named instructions (up to 30, 4,000 characters each) that the owner turns on in the chat page's **Skills** panel or the extension. `GET /v1/skills` reads the list and `POST /v1/skills` with `{ "skills": [{ "id", "name", "instructions", "enabled" }] }` replaces it (owner keys only, `migrations/0007_skills.sql`). Clients send the turned-on skill as the optional owner-only `skill` field on `/v1/ask`; the chat page merges several turned-on skills into one, and `/name question` uses one skill once. Both clients keep a local copy and fall back to it when the API can't be reached.
+
 ## Portfolio snapshots (`/v1/portfolio`)
 
 The Worker can't reach the Mac mini, so the trading bot **pushes** a snapshot after each scan: `POST /v1/portfolio` with the bot's key, whose hash must be in `PRIORITY_KEY_HASHES`. Use `OVA_API_KEY=… node scripts/push-portfolio.mjs snapshot.json`; the fields are listed in that script. Only owner keys can read it back (`GET /v1/portfolio`, and the agent's `get_portfolio_status`). It is stored in D1 (`migrations/0006_portfolio.sql`, last 500 kept) and is never in the public `status.json`. If the bot doesn't send `pnl_today`, it is worked out from the first snapshot of the UTC day.
