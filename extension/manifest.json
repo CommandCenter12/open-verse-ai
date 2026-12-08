@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Open Verse Ai",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Your Open Verse Ai agent in a side panel: reads the tab you're on, remembers you, checks your trading bot, searches the web and works in Google Docs.",
   "action": {
     "default_title": "Open Open Verse Ai",
