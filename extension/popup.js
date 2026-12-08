@@ -167,7 +167,12 @@
       }
       else if (m.type === 'error') { chat.pop(); status(m.error, 'err'); $('#question').value = raw; await finish(); renderChat(); if (/Unlock again|Locked/.test(m.error)) { await session.remove(['key', 'at']); show('locked'); } }
     });
-    port.onDisconnect.addListener(() => { if (running) { status('The agent stopped. Try again.', 'err'); running = false; $('#ask').disabled = false; } });
+    port.onDisconnect.addListener(() => {
+      if (!running) return;
+      // The background worker went away mid-turn (Chrome restarted it, or the extension was reloaded).
+      chat.pop(); renderChat(); $('#question').value = raw; running = false; $('#ask').disabled = false; answerConfirm(false);
+      status("The extension's background worker restarted before the answer came back. Your message is still in the box: press ↑ to send it again.", 'err');
+    });
     const windowId = (await chrome.windows.getCurrent()).id;
     port.postMessage({ type: 'run', windowId, ...(skill ? { skill: { name: skill.name, instructions: skill.instructions } } : {}), messages: chat.slice(-MAX_TURNS).map((x) => ({ role: x.role, content: x.content.slice(0, 4000) })) });
   }

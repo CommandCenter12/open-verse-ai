@@ -128,9 +128,17 @@ async function undo({ tabId }) {
 }
 
 // ---------- agent (side panel → /v1/agent, tool loop here) ----------
+const API_TIMEOUT_MS = 100000;
 async function apiPost(path, body) {
   const key = await ownerKey();
-  const r = await fetch((await apiBase()) + path, { method: 'POST', headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), API_TIMEOUT_MS);
+  let r;
+  try {
+    r = await fetch((await apiBase()) + path, { method: 'POST', headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: ctrl.signal });
+  } catch (e) {
+    throw new Error(e && e.name === 'AbortError' ? 'Open Verse Ai took too long to answer. Try again.' : "Couldn't reach Open Verse Ai. Check your internet connection and try again.");
+  } finally { clearTimeout(timer); }
   const d = await r.json().catch(() => ({}));
   if (r.status === 401) { await session.remove(['key', 'at']); throw new Error('Session ended. Unlock again.'); }
   if (!r.ok) throw new Error((d.error && d.error.message) || `Request failed (HTTP ${r.status}).`);
@@ -287,8 +295,13 @@ chrome.runtime.onConnect.addListener((port) => {
     if (!msg) return;
     if (msg.type === 'confirm-reply' && waiting.has(msg.id)) { waiting.get(msg.id)(msg.ok === true); waiting.delete(msg.id); return; }
     if (msg.type !== 'run') return;
+    // Chrome stops an idle service worker after ~30 s, and a slow /v1/agent call (a model that thinks,
+    // then a second step) doesn't count as activity. That killed the port ("The agent stopped").
+    // Calling an extension API resets the idle timer, so tick one while the turn runs.
+    const keepAlive = setInterval(() => { chrome.runtime.getPlatformInfo(() => {}); post({ type: 'alive' }); }, 15000);
     try { post({ type: 'done', ...(await runAgent(msg, post, confirm)) }); }
     catch (e) { post({ type: 'error', error: String((e && e.message) || e) }); }
+    finally { clearInterval(keepAlive); }
   });
 });
 

@@ -89,7 +89,12 @@ export async function saveSnapshot(db, snap) {
 // and the change since the first snapshot of today (UTC) when the bot didn't send pnl_today.
 export async function latestPortfolio(db, now = new Date()) {
   const row = await db.prepare('SELECT data, created_at FROM portfolio_snapshots ORDER BY id DESC LIMIT 1').first();
-  if (!row) return { error: 'No portfolio snapshot yet. The trading bot has to push one (POST /v1/portfolio) after its next scan.' };
+  if (!row) {
+    return {
+      error: 'no_snapshot_yet',
+      message: "There is no portfolio data yet: the trading bot hasn't sent a snapshot to Open Verse Ai. Once the bot's push step is installed on the Mac mini (it sends one after each scan), P&L, positions, votes and days left will show here.",
+    };
+  }
   const s = JSON.parse(row.data);
   const ageH = (now - Date.parse(s.as_of)) / 3600000;
   const out = { ...s, source: 'Trading bot snapshot', received_at: row.created_at, age_minutes: Math.max(0, Math.round(ageH * 60)) };
