@@ -422,7 +422,7 @@ const KNOWN_TOOL_NAME = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/;
 // Repair the common slips: positional args, and edit_doc called with a free-text "request"
 // (the edit_page signature) instead of mode + text.
 const FIRST_ARG = { web_search: 'query', get_weather: 'location', get_stock_quote: 'symbol', calculate: 'expression', edit_page: 'request', search_docs: 'query', read_doc: 'doc_id', save_memory: 'text' };
-function normalizeCall(c, allowed) {
+export function normalizeCall(c, allowed) {
   const args = { ...c.args };
   if ('_0' in args) {
     if (FIRST_ARG[c.name] && !(FIRST_ARG[c.name] in args)) args[FIRST_ARG[c.name]] = args._0;
@@ -431,6 +431,7 @@ function normalizeCall(c, allowed) {
   if (c.name === 'edit_doc' && !args.text && (args.request || args.instruction) && allowed.includes('edit_page')) {
     return { name: 'edit_page', args: { request: String(args.request || args.instruction) } };
   }
+  if (c.name === 'edit_doc' && args.text && !args.mode) args.mode = args.find ? 'replace_text' : 'append'; // no mode: add it at the end
   if (c.name === 'edit_page' && !args.request && (args.instruction || args.text)) {
     return { name: 'edit_page', args: { request: String(args.instruction || args.text) } };
   }

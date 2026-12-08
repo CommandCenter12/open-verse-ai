@@ -8,7 +8,7 @@
 // Tools the server can run itself (web search, portfolio, quotes, weather, calculator) run here, inside
 // the same request, and come back in `steps` so the extension keeps them in its transcript.
 import { HttpError } from './http.js';
-import { TOOL_DEFS, CALC_TOOL, parseToolCalls, textToolCalls, runTool } from './tools.js';
+import { TOOL_DEFS, CALC_TOOL, parseToolCalls, textToolCalls, normalizeCall, runTool } from './tools.js';
 import { MODELS, runModel, textOf, memoryBlock, fenceText, skillBlock } from './general.js';
 import { validateSkill } from './qa.js';
 import { latestPortfolio } from './portfolio.js';
@@ -148,8 +148,15 @@ export function profileBlock(profile) {
 }
 const GDOC_RE = /^https:\/\/docs\.google\.com\/document\/(?:u\/\d+\/)?d\/([a-zA-Z0-9_-]{20,})/;
 export const openDocId = (tab) => { const m = tab && typeof tab.url === 'string' && tab.url.match(GDOC_RE); return m ? m[1] : null; };
-function contextBlock(tab, now = new Date()) {
-  const docId = openDocId(tab);
+// The open doc's id, from the tab URL or, if the extension couldn't see the URL, from read_current_tab.
+export function currentDocId(tab, steps = []) {
+  const fromTab = openDocId(tab);
+  if (fromTab) return fromTab;
+  const r = steps.find((s) => s.name === 'read_current_tab' && s.result && s.result.kind === 'google_doc' && typeof s.result.doc_id === 'string');
+  return r && /^[a-zA-Z0-9_-]{20,}$/.test(r.result.doc_id) ? r.result.doc_id : null;
+}
+function contextBlock(tab, now = new Date(), steps = []) {
+  const docId = currentDocId(tab, steps);
   return `\nNow: ${now.toISOString()} (UTC).` + (tab && (tab.title || tab.url) ? ` The user's current tab: "${fenceResult(tab.title)}" ${fenceResult(tab.url)} (call read_current_tab to see its text).` : '') +
     (docId ? `\nThe current tab IS a Google Doc (doc_id ${docId}). When the user says "this doc", "the doc", "my doc" or asks to write on, edit, fix or add to a doc without naming another one, act on this doc directly: read_current_tab, then edit_page, or edit_doc with doc_id "${docId}". Do not call search_docs for it.` : '');
 }
@@ -157,13 +164,21 @@ function contextBlock(tab, now = new Date()) {
 // is already on. Swap it for reading the open doc, unless the user asked to find a different one.
 const OTHER_DOC_RE = /\b(find|search|look\s+up|another|other|different|called|named|titled|new\s+doc|create)\b/i;
 export function preferOpenDoc(calls, { tab, messages, steps, offered }) {
-  if (!openDocId(tab) || !calls.some((c) => c.name === 'search_docs')) return calls;
+  if (!currentDocId(tab, steps) || !calls.some((c) => c.name === 'search_docs')) return calls;
   if (OTHER_DOC_RE.test(messages[messages.length - 1].content)) return calls;
   const out = calls.filter((c) => c.name !== 'search_docs');
   const haveRead = steps.some((s) => s.name === 'read_current_tab') || out.some((c) => c.name === 'read_current_tab');
   if (!haveRead && offered.includes('read_current_tab')) out.unshift({ name: 'read_current_tab', args: {} });
   return out;
 }
+// Models sometimes SAY they changed something without calling a tool ("The edit has been made to the
+// Google Doc."). Only believe it when a write tool actually succeeded this turn.
+const WRITE_TOOLS = ['edit_page', 'edit_doc', 'create_doc', 'save_memory'];
+const CLAIM_RE = /\b(?:I(?:'ve| have)?\s+(?:now\s+|just\s+|successfully\s+)?(?:edited|updated|added|written|wrote|changed|inserted|appended|replaced|created|saved|rewritten|rewrote|fixed|made the (?:edit|change)s?)|(?:the\s+)?(?:edit|change|update)s?\s+(?:has|have)\s+been\s+(?:made|applied|saved|completed|done)|(?:has|have)\s+been\s+(?:added|written|updated|edited|inserted|appended|saved|created)\s+(?:to|in|into)\s+(?:the|your)\b|(?:doc|document)\s+(?:has|is)\s+(?:been\s+)?(?:updated|edited|changed))/i;
+export const claimsWrite = (t) => CLAIM_RE.test(String(t || ''));
+const wroteThisTurn = (steps) => steps.some((s) => WRITE_TOOLS.includes(s.name) && s.result && typeof s.result === 'object' && !s.result.error);
+const NUDGE = '\nIMPORTANT: Your previous reply said a change was made, but NO tool ran, so nothing was changed. Do not claim edits you did not make. Call the tool now through a function call (edit_page, or edit_doc with mode and text), or say plainly that you have not changed anything yet.';
+export const NOT_DONE = "I didn't change anything yet: the edit tool never ran, so the doc is unchanged. Try again, or say exactly what to add (for example \"add a paragraph about why dogs are the best at the end of this doc\").";
 const sameCall = (a, b) => a.name === b.name && JSON.stringify(a.args) === JSON.stringify(b.args);
 
 // One /v1/agent request. deps: { loadMemory?: () => memory, reserve: () => {ok, reason}, where }
@@ -173,12 +188,15 @@ export async function agentStep(env, input, deps = {}) {
   const memory = deps.loadMemory ? await deps.loadMemory(messages[messages.length - 1].content).catch(() => null) : null;
   const offered = [...SERVER_TOOLS, ...CLIENT_TOOLS.filter((t) => clientTools.includes(t.name))];
   const offeredNames = offered.map((t) => t.name);
-  const chain = model !== 'auto' ? [MODELS[model].id] : [MODELS.llama4.id, MODELS.qwen.id];
+  // Auto: Qwen first. It returns real (native JSON) tool calls; Llama 4 Scout often writes them as text
+  // or claims it made an edit without calling anything. Llama 4 stays as the backup if Qwen errors.
+  let chain = model !== 'auto' ? [MODELS[model].id] : [MODELS.qwen.id, MODELS.llama4.id];
   const serverSteps = [];
-  let modelUsed = null;
+  let modelUsed = null, nudged = false;
   for (let call = 0; call < MAX_MODEL_CALLS; call++) {
     const canCall = steps.length < MAX_STEPS && call < MAX_MODEL_CALLS - 1;
-    const system = AGENT_PROMPT + contextBlock(tab) + profileBlock(profile) + memoryBlock(memory) + skillBlock(skill) + stepsBlock(steps) +
+    const system = AGENT_PROMPT + contextBlock(tab, new Date(), steps) + profileBlock(profile) + memoryBlock(memory) + skillBlock(skill) + stepsBlock(steps) +
+      (nudged && canCall ? NUDGE : '') +
       (canCall ? '' : '\nYou have used all tool steps for this turn. Write the final answer now from what you have. Do not call tools.');
     const reserved = await deps.reserve();
     if (!reserved.ok) throw new HttpError(429, 'general_quota', `AI quota used up (${reserved.reason}). Try again later.`);
@@ -195,7 +213,7 @@ export async function agentStep(env, input, deps = {}) {
       } catch (err) { lastErr = err; console.error('agent model failed', m, String((err && err.message) || err).slice(0, 200)); }
     }
     if (!out) throw lastErr || new Error('all models failed');
-    let calls = canCall ? parseToolCalls(out, offeredNames) : [];
+    let calls = canCall ? parseToolCalls(out, [...offeredNames, 'edit_doc']).map((c) => normalizeCall(c, offeredNames)).filter((c) => offeredNames.includes(c.name)) : [];
     // Llama-style models sometimes print the call as text ("[read_current_tab, edit_doc(request=…)]")
     // instead of returning tool_calls. Treat that text as the calls it describes, never as the answer.
     const textCalls = calls.length ? null : textToolCalls(textOf(out, { keepLatex: true }), offeredNames);
@@ -205,6 +223,11 @@ export async function agentStep(env, input, deps = {}) {
     if (!calls.length) {
       let answer = textCalls ? '' : textOf(out).slice(0, MAX_ANSWER_CHARS);
       if (!answer && canCall) continue; // some models go quiet while tools are on offer: ask again
+      if (answer && claimsWrite(answer) && !wroteThisTurn(steps)) {
+        // A made-up "done": ask once more (with Qwen first, which calls tools natively), else say so honestly.
+        if (canCall && !nudged) { nudged = true; if (chain[0] !== MODELS.qwen.id) chain = [MODELS.qwen.id, ...chain.filter((m) => m !== MODELS.qwen.id)]; continue; }
+        answer = NOT_DONE;
+      }
       if (!answer) answer = "I couldn't finish that. Try asking again, or more specifically.";
       return { done: true, answer, steps: serverSteps, model: modelName(modelUsed), sources: webSources(steps) };
     }
