@@ -1,7 +1,7 @@
 :root { --bg: #0d0d0d; --panel: #1b1b1b; --raised: #262626; --border: #303030; --text: #ececec; --muted: #a8a8a8; --faint: #777; --accent: #2f7af5; --err: #ff8a80; --ok: #5cc994; color-scheme: dark; }
 [hidden] { display: none !important; }
 * { box-sizing: border-box; }
-body { margin: 0; width: 380px; min-height: 240px; max-height: 600px; background: var(--bg); color: var(--text); font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; padding: 12px 14px 14px; }
+body { margin: 0; width: 100%; min-width: 320px; min-height: 240px; background: var(--bg); color: var(--text); font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; padding: 12px 14px 14px; }
 header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
 .brand { display: flex; align-items: center; gap: 8px; font-weight: 650; }
 .mark { width: 24px; height: 24px; border-radius: 6px; background: #fff; color: #000; display: grid; place-items: center; font-size: 10px; font-weight: 800; }
@@ -56,3 +56,17 @@ details summary { cursor: pointer; color: var(--muted); font-size: 12.5px; font-
 details[open] { display: flex; flex-direction: column; gap: 8px; }
 code { font-family: ui-monospace, Menlo, monospace; font-size: 11px; word-break: break-all; }
 #edit-result .failed { color: var(--err); }
+
+/* Agent chat (side panel) */
+.chat { display: flex; flex-direction: column; gap: 8px; max-height: 60vh; overflow-y: auto; }
+.msg { border-radius: 12px; padding: 8px 11px; }
+.msg.user { background: rgba(47,122,245,.18); align-self: flex-end; max-width: 90%; white-space: pre-wrap; }
+.msg.bot { background: var(--panel); border: 1px solid var(--border); }
+.msg.bot p { margin: 0 0 .6em; } .msg.bot ul { margin: .2em 0 .6em; padding-left: 1.2em; }
+.msg .meta { color: var(--faint); font-size: 11.5px; margin-top: 6px; }
+.msg .meta a { color: var(--muted); }
+.steps { color: var(--faint); font-size: 12px; display: flex; flex-direction: column; gap: 2px; }
+.steps .err { color: var(--err); }
+.confirm { background: #2a2212; border: 1px solid #6b5520; border-radius: 12px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+.confirm p { margin: 0; font-weight: 600; }
+.confirm pre { margin: 0; max-height: 160px; overflow: auto; white-space: pre-wrap; font: 12px/1.4 ui-monospace, Menlo, monospace; color: var(--muted); }

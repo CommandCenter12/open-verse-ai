@@ -257,7 +257,8 @@ export async function getStockQuote(symbolOrName) {
 }
 
 // Normalises Workers AI tool calls ({name, arguments} with object or JSON-string args).
-export function parseToolCalls(out) {
+const ASK_TOOLS = ['get_weather', 'get_stock_quote', 'web_search', 'calculate'];
+export function parseToolCalls(out, allowed = ASK_TOOLS) {
   const calls = (out && (out.tool_calls || out.result?.tool_calls || out.choices?.[0]?.message?.tool_calls || out.result?.choices?.[0]?.message?.tool_calls)) || [];
   return calls
     .map((c) => {
@@ -266,7 +267,7 @@ export function parseToolCalls(out) {
       if (typeof args === 'string') { try { args = JSON.parse(args); } catch { args = {}; } }
       return { name: fn.name, args: args || {} };
     })
-    .filter((c) => c.name === 'get_weather' || c.name === 'get_stock_quote' || c.name === 'web_search' || c.name === 'calculate')
+    .filter((c) => allowed.includes(c.name))
     .slice(0, 6);
 }
 

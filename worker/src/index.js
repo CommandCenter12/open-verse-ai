@@ -1,7 +1,7 @@
 // Open Verse Ai API: Cloudflare Worker entry point.
 import { HttpError, json, errorResponse, readJson, corsHeaders, withHeaders, MAX_ASK_BODY_BYTES } from './http.js';
 import { createKey, authenticate, touchKey, revokeKey, sha256Hex } from './keys.js';
-import { enforceAsk, usage, hit, intVar, windows, cleanup, reserveGeneral, generalCost } from './ratelimit.js';
+import { enforceAsk, usage, hit, intVar, windows, cleanup, reserveGeneral, generalCost, isPriority } from './ratelimit.js';
 import { validateQuestion } from './qa.js';
 import { resolveAsk } from './ask.js';
 import { aiConfigured, DEFAULT_MODEL, MODELS, MODEL_ORDER, modelChain, PLUS } from './general.js';
@@ -9,6 +9,8 @@ import { NEMOTRON, nemotronConfigured, nemotronModel } from './nemotron.js';
 import { loadMemory } from './memory.js';
 import { webProvider } from './tools.js';
 import { validatePageEdit, planPageEdit, PAGE_EDIT_BODY_BYTES } from './pageedit.js';
+import { validateAgent, agentStep, AGENT_BODY_BYTES } from './agent.js';
+import { validateSnapshot, saveSnapshot, latestPortfolio, PORTFOLIO_BODY_BYTES } from './portfolio.js';
 import { handleChats, chatHistory, saveExchange, folderMemory } from './chats.js';
 import { parseCommand, handleCommand, shouldLearn, saveConversation, pruneLearned, LEARNED_SOURCE } from './learn.js';
 import {
@@ -185,6 +187,44 @@ async function route(request, env, ctx) {
     }
   }
 
+  // Owner-only: one step of the extension's tool-calling agent (see src/agent.js). /v1/ask is unchanged.
+  if (path === '/v1/agent') {
+    if (method !== 'POST') throw new HttpError(405, 'method_not_allowed', 'Use POST.');
+    const row = await authenticate(request, env.DB);
+    if (row.scope !== 'owner') throw new HttpError(403, 'owner_only', 'The agent needs an owner key.');
+    const input = validateAgent(await readJson(request, AGENT_BODY_BYTES));
+    if (!aiConfigured(env)) throw new HttpError(503, 'ai_disabled', 'AI answers are turned off on this server.');
+    const rl = await enforceAsk(env.DB, row.key_hash, env);
+    ctx.waitUntil(touchKey(env.DB, row.id));
+    try {
+      // Agent turns are never saved to learned memory: they mix in page and web text.
+      return json(await agentStep(env, input, {
+        loadMemory: (q) => loadMemory(env.DB, q),
+        reserve: () => reserveGeneral(env.DB, row, env, 1),
+        where: request.cf && request.cf.latitude ? { latitude: request.cf.latitude, longitude: request.cf.longitude, city: request.cf.city, country: request.cf.country } : null,
+      }), 200, rl);
+    } catch (err) {
+      if (err && err.code === 'ai_daily_limit') throw new HttpError(429, 'ai_daily_limit', "Today's free AI allowance is used up. It resets at 00:00 UTC.");
+      throw err;
+    }
+  }
+
+  // Private portfolio snapshots: the trading bot pushes (owner or priority key), only owner keys read.
+  if (path === '/v1/portfolio') {
+    const row = await authenticate(request, env.DB);
+    if (method === 'GET') {
+      if (row.scope !== 'owner') throw new HttpError(403, 'owner_only', 'Reading the portfolio needs an owner key.');
+      return json(await latestPortfolio(env.DB));
+    }
+    if (method !== 'POST') throw new HttpError(405, 'method_not_allowed', 'Use GET or POST.');
+    if (!isPriority(row, env)) throw new HttpError(403, 'priority_only', 'Only the owner key or a priority key (the trading bot) can push portfolio snapshots.');
+    const snap = validateSnapshot(await readJson(request, PORTFOLIO_BODY_BYTES));
+    const lim = await hit(env.DB, `pf:${row.key_hash}:${windows().minute}`, 120);
+    if (lim > 30) throw new HttpError(429, 'rate_limited', 'Too many snapshots. At most 30 a minute.');
+    ctx.waitUntil(touchKey(env.DB, row.id));
+    return json({ saved: true, id: await saveSnapshot(env.DB, snap), as_of: snap.as_of }, 201);
+  }
+
   // Owner-only: saved chats and folders for the chat page.
   if (path === '/v1/chats' || path.startsWith('/v1/chats/') || path === '/v1/folders' || path.startsWith('/v1/folders/')) {
     const row = await authenticate(request, env.DB);
@@ -197,8 +237,19 @@ async function route(request, env, ctx) {
   if (path === '/v1/memory/facts' || path.startsWith('/v1/memory/facts/')) {
     const row = await authenticate(request, env.DB);
     if (row.scope !== 'owner') throw new HttpError(403, 'owner_only', 'This endpoint requires an owner key.');
+    if (path === '/v1/memory/facts' && method === 'POST') {
+      // The extension agent's save_memory tool: same rules as "remember that …" (redacted, capped).
+      const body = await readJson(request);
+      const text = typeof body.text === 'string' ? body.text.replace(/\s+/g, ' ').trim() : '';
+      if (text.length < 3) throw new HttpError(400, 'invalid_fact', '"text" must be at least 3 characters.');
+      const kind = ['fact', 'preference', 'correction'].includes(body.kind) ? body.kind : 'fact';
+      const r = await handleCommand(env.DB, { kind: 'remember', fact: kind, text }, text);
+      if (r.memory_action.action === 'full') throw new HttpError(409, 'memory_full', r.answer);
+      const saved = await env.DB.prepare('SELECT id, kind, text FROM memory_facts WHERE id = ?').bind(r.memory_action.id).first();
+      return json({ saved: true, ...saved }, 201);
+    }
     if (path === '/v1/memory/facts') {
-      if (method !== 'GET') throw new HttpError(405, 'method_not_allowed', 'Use GET.');
+      if (method !== 'GET') throw new HttpError(405, 'method_not_allowed', 'Use GET or POST.');
       const { results } = await env.DB.prepare('SELECT id, kind, text, context, created_at FROM memory_facts ORDER BY id DESC').all();
       const learned = await env.DB.prepare('SELECT count(*) AS n FROM memory_fts WHERE source = ?').bind(LEARNED_SOURCE).first();
       return json({ facts: results || [], learned_conversations: learned ? learned.n : 0 });

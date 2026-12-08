@@ -1,11 +1,20 @@
-// Open Verse Ai extension service worker. Page edits run here, not in the popup, so they finish even
-// if the popup closes (it closes as soon as you click the page). Google sign-in runs here for the same reason.
-importScripts('page-tools.js', 'gdocs.js');
+// Open Verse Ai extension service worker. Page edits, Google sign-in and the agent's tool loop run here,
+// so they keep going while you click around the page.
+importScripts('page-tools.js', 'gdocs.js', 'agent-tools.js');
 
 const DEFAULT_API = 'https://open-verse-ai.boukeilehm.workers.dev';
 const UNLOCK_MS = 15 * 60 * 1000, MAX_ELEMENTS = 400, MAX_DOC_CHARS = 30000;
 const DOCS_API = 'https://docs.googleapis.com/v1/documents/';
-const SCOPE = 'https://www.googleapis.com/auth/documents';
+// Docs: read and edit your Docs. Drive metadata (read-only): find a Doc by its title (search_docs).
+const SCOPE = 'https://www.googleapis.com/auth/documents https://www.googleapis.com/auth/drive.metadata.readonly';
+const DRIVE_API = 'https://www.googleapis.com/drive/v3/files';
+const MAX_TAB_CHARS = 15000, MAX_AGENT_REQUESTS = 8;
+
+// Clicking the toolbar icon (or ⌘⇧O) opens the side panel.
+const panelOnClick = () => chrome.sidePanel && chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+chrome.runtime.onInstalled.addListener(panelOnClick);
+chrome.runtime.onStartup.addListener(panelOnClick);
+panelOnClick();
 const session = chrome.storage.session, store = chrome.storage.local;
 
 async function ownerKey() {
@@ -16,14 +25,14 @@ async function ownerKey() {
 }
 async function apiBase() { return (await store.get('apiBase')).apiBase || DEFAULT_API; }
 
-// ---------- Google sign-in (your own OAuth client ID, set in Skills → Google Docs) ----------
+// ---------- Google sign-in (your own OAuth client ID, set in Settings → Google Docs) ----------
 async function googleToken() {
   const s = await session.get(['gtoken', 'gexp']);
   return s.gtoken && Date.now() < (s.gexp || 0) - 60000 ? s.gtoken : null;
 }
 async function googleSignIn() {
   const { googleClientId } = await store.get('googleClientId');
-  if (!googleClientId) throw new Error('Add your Google OAuth client ID first (Skills → Google Docs).');
+  if (!googleClientId) throw new Error('Add your Google OAuth client ID first (Settings → Google Docs).');
   const url = 'https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({
     client_id: googleClientId, response_type: 'token', redirect_uri: chrome.identity.getRedirectURL(), scope: SCOPE, prompt: 'consent',
   });
@@ -33,13 +42,14 @@ async function googleSignIn() {
   await session.set({ gtoken: p.get('access_token'), gexp: Date.now() + Number(p.get('expires_in') || 3600) * 1000 });
   return true;
 }
-async function docsFetch(path, init = {}) {
+async function docsFetch(path, init = {}, base = DOCS_API) {
   const token = await googleToken();
-  if (!token) throw new Error('Sign in with Google to edit Docs (Skills → Google Docs).');
-  const r = await fetch(DOCS_API + path, { ...init, headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' } });
+  if (!token) throw new Error('Sign in with Google to use Docs (Settings → Google Docs).');
+  const r = await fetch(base + path, { ...init, headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' } });
   const d = await r.json().catch(() => ({}));
   if (r.status === 401) { await session.remove(['gtoken', 'gexp']); throw new Error('Google sign-in expired. Sign in again.'); }
-  if (!r.ok) throw new Error((d.error && d.error.message) || `Google Docs API returned ${r.status}.`);
+  if (r.status === 403 && base === DRIVE_API) throw new Error('Google Drive search needs the Drive API turned on and a fresh sign-in (Settings → Google Docs).');
+  if (!r.ok) throw new Error((d.error && d.error.message) || `Google API returned ${r.status}.`);
   return d;
 }
 const getDoc = (id) => docsFetch(encodeURIComponent(id));
@@ -113,6 +123,155 @@ async function undo({ tabId }) {
   await session.remove('last:' + tabId);
   return { undone: result.undone + (last ? last.css.length : 0) };
 }
+
+// ---------- agent (side panel → /v1/agent, tool loop here) ----------
+async function apiPost(path, body) {
+  const key = await ownerKey();
+  const r = await fetch((await apiBase()) + path, { method: 'POST', headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const d = await r.json().catch(() => ({}));
+  if (r.status === 401) { await session.remove(['key', 'at']); throw new Error('Session ended. Unlock again.'); }
+  if (!r.ok) throw new Error((d.error && d.error.message) || `Request failed (HTTP ${r.status}).`);
+  return d;
+}
+async function currentTab(windowId) {
+  const [t] = await chrome.tabs.query(windowId ? { active: true, windowId } : { active: true, lastFocusedWindow: true });
+  return t || null;
+}
+const BLOCKED = /^(chrome|edge|about|devtools|view-source|chrome-extension):|^https:\/\/(chrome\.google\.com\/webstore|chromewebstore\.google\.com)/i;
+
+async function readCurrentTab(windowId) {
+  const tab = await currentTab(windowId);
+  if (!tab) return { error: 'No open tab.' };
+  // Without access to a tab, Chrome hides its URL too.
+  if (!tab.url) return { error: 'No permission to read this tab. Click the Open Verse Ai icon while on the page, or turn on "Read any tab" in Settings.' };
+  if (BLOCKED.test(tab.url)) return { error: "Chrome doesn't let extensions read this page (Chrome settings, extensions, Web Store or the PDF viewer).", url: tab.url };
+  const docId = OVAGDocs.docIdFrom(tab.url);
+  try {
+    if (docId) {
+      let d;
+      if (await googleToken()) { const doc = await getDoc(docId); d = { title: doc.title, text: OVAGDocs.flatten(doc).text }; }
+      else [{ result: d }] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: OVAPage.readGoogleDocText, args: [docId] });
+      const text = d.text.replace(/\r/g, '').replace(/\n{3,}/g, '\n\n').trim();
+      return { kind: 'google_doc', doc_id: docId, title: d.title, url: tab.url, text: text.slice(0, MAX_TAB_CHARS), cut: text.length > MAX_TAB_CHARS };
+    }
+    const [{ result: p }] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: () => {
+        const sel = String(window.getSelection ? window.getSelection() : '').trim();
+        return { title: document.title, url: location.href, selection: Boolean(sel), text: sel || (document.body ? document.body.innerText : '') };
+      },
+    });
+    const text = String((p && p.text) || '').replace(/\n{3,}/g, '\n\n').trim();
+    if (!text) return { error: 'This page has no readable text.', url: tab.url };
+    return { kind: 'web_page', title: p.title, url: p.url, highlighted_only: p.selection, text: text.slice(0, MAX_TAB_CHARS), cut: text.length > MAX_TAB_CHARS };
+  } catch (e) {
+    const m = String((e && e.message) || e);
+    if (/Cannot access|permission|activeTab/i.test(m)) return { error: 'No permission to read this tab. Click the Open Verse Ai icon while on the page, or turn on "Read any tab" in Settings.', url: tab.url };
+    return { error: m.slice(0, 200), url: tab.url };
+  }
+}
+
+async function docIdOrCurrent(args, windowId) {
+  if (args.doc_id) {
+    const id = OVAGDocs.docIdFrom(String(args.doc_id)) || String(args.doc_id);
+    if (!/^[a-zA-Z0-9_-]{20,}$/.test(id)) throw new Error('That is not a Google Doc id.');
+    return id;
+  }
+  const tab = await currentTab(windowId);
+  const id = tab && OVAGDocs.docIdFrom(tab.url);
+  if (!id) throw new Error('No Google Doc is open in this tab. Give a doc_id from search_docs.');
+  return id;
+}
+
+// Runs one tool the server handed back. ctx: { windowId, steps, confirm(question) → Promise<boolean> }
+async function runClientTool(call, ctx) {
+  const a = call.args || {};
+  try {
+    switch (call.name) {
+      case 'read_current_tab': return await readCurrentTab(ctx.windowId);
+      case 'save_memory': {
+        const q = OVAAgent.confirmFor(call, ctx.steps);
+        if (q && !(await ctx.confirm(q))) return { error: 'The user said no: not saved.' };
+        const r = await apiPost('/v1/memory/facts', { text: String(a.text || ''), kind: a.kind });
+        return { saved: true, text: r.text, kind: r.kind };
+      }
+      case 'search_docs': {
+        const d = await docsFetch('?' + new URLSearchParams({ q: OVAAgent.driveQuery(a.query), pageSize: '10', orderBy: 'modifiedTime desc', fields: 'files(id,name,modifiedTime,webViewLink)' }), {}, DRIVE_API);
+        return { docs: (d.files || []).map((f) => ({ doc_id: f.id, title: f.name, modified: f.modifiedTime, url: f.webViewLink })) };
+      }
+      case 'read_doc': {
+        const id = await docIdOrCurrent(a, ctx.windowId);
+        const doc = await getDoc(id);
+        const text = OVAGDocs.flatten(doc).text;
+        return { doc_id: id, title: doc.title, url: `https://docs.google.com/document/d/${id}/edit`, text: text.slice(0, MAX_DOC_CHARS), cut: text.length > MAX_DOC_CHARS };
+      }
+      case 'create_doc': {
+        const doc = await docsFetch('', { method: 'POST', body: JSON.stringify({ title: String(a.title || 'Untitled').slice(0, 200) }) });
+        if (a.text) await batch(doc.documentId, [{ insertText: { location: { index: 1 }, text: String(a.text).slice(0, 50000) } }]);
+        return { created: true, doc_id: doc.documentId, title: doc.title, url: `https://docs.google.com/document/d/${doc.documentId}/edit` };
+      }
+      case 'edit_doc': {
+        const id = await docIdOrCurrent(a, ctx.windowId);
+        const doc = await getDoc(id);
+        const requests = OVAAgent.editRequests(OVAGDocs.flatten(doc), a);
+        const q = OVAAgent.confirmFor(call, ctx.steps, doc.title);
+        if (q && !(await ctx.confirm(q))) return { error: 'The user said no: the doc was not changed.' };
+        if (requests.length) await batch(id, requests);
+        return { edited: true, doc_id: id, title: doc.title, mode: a.mode, url: `https://docs.google.com/document/d/${id}/edit`, undo: 'File → Version history in Google Docs' };
+      }
+    }
+  } catch (e) { return { error: String((e && e.message) || e).slice(0, 300) }; }
+  return { error: `Unknown tool ${call.name}` };
+}
+
+// Tools the extension can offer right now (Docs tools only once Google sign-in is set up).
+async function clientTools() {
+  const base = ['read_current_tab', 'save_memory'];
+  return (await googleToken()) ? [...base, 'search_docs', 'read_doc', 'create_doc', 'edit_doc'] : base;
+}
+
+// One user turn: call /v1/agent until it answers, running the tools it asks for in between.
+async function runAgent({ messages, windowId, model }, post, confirm) {
+  const { profile = '' } = await store.get('profile');
+  const steps = [];
+  const tab = await currentTab(windowId);
+  const tabInfo = tab && !BLOCKED.test(tab.url || '') ? { title: tab.title || '', url: tab.url || '' } : undefined;
+  const tools = await clientTools();
+  for (let i = 0; i < MAX_AGENT_REQUESTS; i++) {
+    const r = await apiPost('/v1/agent', { messages, steps, client_tools: tools, profile, ...(tabInfo ? { tab: tabInfo } : {}), ...(model ? { model } : {}) });
+    for (const s of r.steps || []) { steps.push(s); post({ type: 'step', label: OVAAgent.label(s.name, s.args), error: Boolean(s.result && s.result.error) }); }
+    if (r.done) return { answer: r.answer, sources: r.sources || [], model: r.model, steps: steps.map((s) => s.name) };
+    for (const c of r.calls || []) {
+      post({ type: 'step', label: OVAAgent.label(c.name, c.args), running: true });
+      const result = await runClientTool(c, { windowId, steps, confirm });
+      steps.push({ name: c.name, args: c.args, result });
+      post({ type: 'step', label: OVAAgent.label(c.name, c.args), error: Boolean(result && result.error), done: true });
+    }
+  }
+  return { answer: 'That took too many steps. Try a narrower request.', sources: [], steps: steps.map((s) => s.name) };
+}
+
+// The side panel talks to the agent over a port, so the loop can ask for confirmation clicks.
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== 'agent' || (port.sender && port.sender.id !== chrome.runtime.id)) return;
+  const waiting = new Map();
+  let closed = false;
+  port.onDisconnect.addListener(() => { closed = true; for (const res of waiting.values()) res(false); waiting.clear(); });
+  const post = (m) => { if (!closed) port.postMessage(m); };
+  const confirm = (q) => new Promise((resolve) => {
+    if (closed) return resolve(false);
+    const id = crypto.randomUUID();
+    waiting.set(id, resolve);
+    post({ type: 'confirm', id, title: q.title, detail: q.detail });
+  });
+  port.onMessage.addListener(async (msg) => {
+    if (!msg) return;
+    if (msg.type === 'confirm-reply' && waiting.has(msg.id)) { waiting.get(msg.id)(msg.ok === true); waiting.delete(msg.id); return; }
+    if (msg.type !== 'run') return;
+    try { post({ type: 'done', ...(await runAgent(msg, post, confirm)) }); }
+    catch (e) { post({ type: 'error', error: String((e && e.message) || e) }); }
+  });
+});
 
 const HANDLERS = {
   edit,

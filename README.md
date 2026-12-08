@@ -98,6 +98,7 @@ cd worker && npm test
 | `NVIDIA_API_KEY` | `wrangler secret` / `.dev.vars` | **yes** | Optional. Turns on Nemotron 3 Ultra (NVIDIA API) for attached documents, writing and coding. Unset = previous behaviour |
 | `NEMOTRON_ENABLED` | `wrangler.toml` | no | `"false"` turns Nemotron off without deleting the secret |
 | `NVIDIA_MODEL` | `wrangler.toml` | no | Override the NVIDIA model id (default `nvidia/nemotron-3-ultra-550b-a55b`) |
+| `TAVILY_API_KEY` / `BRAVE_API_KEY` | `wrangler secret put` | **yes** | Optional. Live web search for `web_search` (Tavily first, then Brave). Unset = Wikipedia only |
 | `TOOLS_ENABLED` | `wrangler.toml` | no | `"false"` turns off live weather/stock tools (default on) |
 
 ## Personal memory (owner only)
@@ -154,6 +155,20 @@ Chats live in D1 (`migrations/0005_chats.sql`) and are owner-only. `/v1/ask` wit
 
 Default `"style": "simple"`: every answer is written at a 9th-grade level (everyday words, short sentences, technical terms explained in parentheses) without dropping facts, numbers, units, formulas or steps. Docs answers are rewritten by a model (Llama 4 first) and **rejected if any number from the original is missing**, falling back to the original wording (`simplify_skipped`). `original_answer` always carries the exact docs text. `"style": "original"` turns this off.
 
+## Extension agent (`POST /v1/agent`, owner only)
+
+The Chrome extension's **Agent** tab (side panel) chains tools to finish a task, e.g. read the open tab → search the web → write a summary into a Google Doc. `/v1/ask` is unchanged (the trading bot depends on it).
+
+- The extension's service worker runs the loop. Each call sends the chat, every tool step taken so far, the tools it can run (`client_tools`) and the user's profile from the extension. The Worker answers `{ "done": true, "answer" }` or `{ "done": false, "calls": [...] }`.
+- **Server tools** run inside the request: `web_search`, `get_portfolio_status`, `get_stock_quote`, `get_weather` and `calculate`. **Extension tools** run in the browser: `read_current_tab`, `save_memory`, `search_docs`, `read_doc`, `create_doc` and `edit_doc`.
+- Saved facts (`/v1/memory/facts`, plus `POST` for `save_memory`) and the profile go into the system prompt. Agent turns are never saved to learned memory.
+- Tool output is fenced as data. Once a turn has read a page, a doc or web results, a memory save needs a click in the panel. Doc overwrites (`replace_text`, `replace_all`) always need a click.
+- Each model call counts as one AI answer from the owner's priority pool. A turn uses at most 16 tool steps.
+
+## Portfolio snapshots (`/v1/portfolio`)
+
+The Worker can't reach the Mac mini, so the trading bot **pushes** a snapshot after each scan: `POST /v1/portfolio` with the bot's key, whose hash must be in `PRIORITY_KEY_HASHES`. Use `OVA_API_KEY=… node scripts/push-portfolio.mjs snapshot.json`; the fields are listed in that script. Only owner keys can read it back (`GET /v1/portfolio`, and the agent's `get_portfolio_status`). It is stored in D1 (`migrations/0006_portfolio.sql`, last 500 kept) and is never in the public `status.json`. If the bot doesn't send `pnl_today`, it is worked out from the first snapshot of the UTC day.
+
 ## Live data tools
 
 Weather and market-price questions skip the docs. Llama picks a tool (`get_weather`, `get_stock_quote`) and its arguments (it fixes typos like "nvidea" → NVDA); the Worker fetches the data (Open-Meteo, Yahoo Finance chart API: free, no keys, Yahoo is unofficial and may be delayed or blocked) and Llama words the answer from it. If the model doesn't call a tool on an obvious live question, the Worker fetches anyway. Answers come back as `mode: "live"` with the raw data in `live_data`. Turn off with `TOOLS_ENABLED = "false"`.
@@ -174,7 +189,7 @@ Facts go into every owner prompt (≈1,800 chars, newest first). Answered owner 
 
 Every page of the site is behind a lock screen like Command Center's.
 
-- **First time on a device:** paste your owner key and choose a passcode of at least 12 characters (older 8-digit PINs still unlock). The key is encrypted with AES-GCM using a key from your passcode (PBKDF2-SHA256, 600,000 rounds) and stored **only in that browser** (`localStorage`). It is never published, so the PIN can't be brute-forced from the internet.
+- **First time on a device:** paste your owner key and choose a passcode of at least 5 characters (longer is safer). The key is encrypted with AES-GCM using a key from your passcode (PBKDF2-SHA256, 600,000 rounds) and stored **only in that browser** (`localStorage`). It is never published, so the PIN can't be brute-forced from the internet.
 - **Unlock:** PIN, or Touch ID / Face ID after tapping **Enable Touch ID** (two taps). Touch ID uses the passkey PRF secret to decrypt the key; browsers without PRF fall back to a non-extractable key kept in that browser.
 - **Two-step (PIN + Touch ID):** tap **Turn on two-step** (two taps, then confirm your PIN). The key is then encrypted with `HKDF(PBKDF2(PIN) ‖ PRF(passkey))`, so the PIN alone or the fingerprint alone cannot decrypt it; the old Touch-ID-only shortcut is removed. Needs a browser whose passkeys support PRF (recent Safari, or Chrome with iCloud Keychain / Google Password Manager); otherwise it refuses and the PIN lock stays as is. To turn it off or after losing the passkey: **Forget this device** and set up again with your owner key.
 - After 5 wrong PINs the screen waits 30 s, doubling up to 1 h. It auto-locks after 5 minutes idle. The unlocked key lives only in the page's memory (never in web storage, which other GitHub Pages sites on the same `github.io` address can read), so each page load asks again.
