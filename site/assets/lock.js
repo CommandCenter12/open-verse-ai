@@ -4,13 +4,17 @@
 //   (localStorage) and is never published, so the PIN can't be brute-forced from the web.
 // - Touch ID / Face ID wraps the same owner key with a passkey PRF secret (or, if the
 //   browser lacks PRF, a non-extractable key kept in this browser's IndexedDB).
-// - The unlocked key lives only in this page's memory (never in sessionStorage/localStorage),
-//   so each page load asks again, and it auto-locks after 5 minutes idle. This site shares its
-//   origin with other GitHub Pages sites of the same account, which can read web storage.
+// - Staying unlocked: once unlocked, the owner key is re-encrypted with a fresh random AES key
+//   that is generated as NON-EXTRACTABLE and kept in IndexedDB (scripts can use it, nobody can
+//   read its bytes). Only that ciphertext goes to localStorage, so every page of the site
+//   (portal, chat, docs) opens unlocked, and the plaintext key is never written to web storage.
+//   "Lock" or "Forget this device" deletes both halves, in every open tab.
+//   This site shares its origin with other GitHub Pages sites of the same account: a script on
+//   one of those could also use the IndexedDB key while you are unlocked, so press Lock on a
+//   shared computer.
 (() => {
   const ITER = 600000;
-  const IDLE_MS = 5 * 60 * 1000;
-  const LS = { vault: 'ova.vault', bio: 'ova.bio', fails: 'ova.fails', twostep: 'ova.twostep' };
+  const LS = { vault: 'ova.vault', bio: 'ova.bio', fails: 'ova.fails', twostep: 'ova.twostep', device: 'ova.device' };
   const SS = 'ova.session';
   const KEY_RE = /^ova_[A-Za-z0-9_-]{43}$/;
   const enc = new TextEncoder();
@@ -68,7 +72,7 @@
   async function prfSecretFor(credId, prfSalt) {
     const a = await navigator.credentials.get({ publicKey: {
       challenge: rand(32), rpId: RP_ID, userVerification: 'required', timeout: 60000,
-      allowCredentials: [{ type: 'public-key', id: unb64u(credId), transports: ['internal', 'hybrid'] }],
+      allowCredentials: [{ type: 'public-key', id: unb64u(credId) }],
       extensions: { prf: { eval: { first: unb64u(prfSalt) } } },
     } });
     const r = a.getClientExtensionResults && a.getClientExtensionResults().prf;
@@ -103,6 +107,7 @@
     lsSet(LS.vault, { v: 2, mode: 'pin+touchid', kdf: 'PBKDF2-SHA256+PRF/HKDF', iter: ITER, salt: b64u(salt), credId: p.credId, prfSalt: p.prfSalt, ...box, createdAt: new Date().toISOString() });
     lsSet(LS.bio, null);      // remove the old "Touch ID alone" shortcut
     lsSet(LS.twostep, null);
+    await saveDeviceSession(ownerKeyChecked); // the vault changed: keep this device unlocked
   }
 
   // ---------- Touch ID / Face ID (WebAuthn, local to this site) ----------
@@ -114,61 +119,92 @@
   function idb() {
     return new Promise((res, rej) => { const r = indexedDB.open('ova-keys', 1); r.onupgradeneeded = () => r.result.createObjectStore('keys'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
   }
-  async function localWrapKey(create) {
+  async function idbGet(name) {
     const db = await idb();
-    const get = () => new Promise((res, rej) => { const q = db.transaction('keys').objectStore('keys').get('wrap'); q.onsuccess = () => res(q.result || null); q.onerror = () => rej(q.error); });
-    let k = await get();
-    if (!k && create) {
-      k = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
-      await new Promise((res, rej) => { const tx = db.transaction('keys', 'readwrite'); tx.objectStore('keys').put(k, 'wrap'); tx.oncomplete = res; tx.onerror = () => rej(tx.error); });
-    }
-    if (!k) throw new Error('Touch ID key missing in this browser. Set it up again.');
+    return new Promise((res, rej) => { const q = db.transaction('keys').objectStore('keys').get(name); q.onsuccess = () => res(q.result || null); q.onerror = () => rej(q.error); });
+  }
+  async function idbPut(name, val) {
+    const db = await idb();
+    return new Promise((res, rej) => { const tx = db.transaction('keys', 'readwrite'); val == null ? tx.objectStore('keys').delete(name) : tx.objectStore('keys').put(val, name); tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error); });
+  }
+  const newAesKey = () => crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']); // non-extractable
+  async function localWrapKey(create) {
+    let k = await idbGet('wrap');
+    if (!k && create) { k = await newAesKey(); await idbPut('wrap', k); }
+    if (!k) throw Object.assign(new Error('The Touch ID key is missing in this browser.'), { name: 'BioStale' });
     return k;
   }
   async function bioAvailable() {
     try { return !!(window.PublicKeyCredential && window.isSecureContext) && (await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()); }
     catch { return false; }
   }
-  // Two user taps (Safari allows one WebAuthn call per tap): create, then evaluate PRF and wrap.
-  async function bioEnrollStep1() {
+  // Setup. Chrome lets the page ask for the passkey right after creating it, so setup is one
+  // click there; Safari allows one WebAuthn prompt per tap, so it may need a second click
+  // ("Finish Touch ID setup"). The wrap is tied to this device's vault (vaultAt), so a
+  // Touch ID record left over from an older vault or owner key is detected and redone.
+  // No transports hint on allowCredentials: Chrome on macOS keeps passkeys in its own profile,
+  // iCloud Keychain or Google Password Manager, and a wrong hint can hide the passkey.
+  const bioOpts = (rec, withPrf) => {
+    const o = { challenge: rand(32), rpId: RP_ID, userVerification: 'required', timeout: 60000, allowCredentials: [{ type: 'public-key', id: unb64u(rec.credId) }] };
+    if (withPrf) o.extensions = { prf: { eval: { first: unb64u(rec.prfSalt) } } };
+    return o;
+  };
+  const prfFirst = (cred) => {
+    const r = cred && cred.getClientExtensionResults && cred.getClientExtensionResults().prf;
+    return r && r.results && r.results.first ? new Uint8Array(r.results.first) : null;
+  };
+  async function bioWrap(rec, secret, key) {
+    const method = secret ? 'prf' : 'local';
+    const box = await seal(secret ? await hkdfKey(secret) : await localWrapKey(true), JSON.stringify({ key }));
+    const vault = lsGet(LS.vault) || {};
+    lsSet(LS.bio, { v: 2, credId: rec.credId, prfSalt: rec.prfSalt, pending: false, method, vaultAt: vault.createdAt || null, ...box, enrolledAt: new Date().toISOString() });
+    return method;
+  }
+  async function bioEnrollStep1(key) {
+    const prfSalt = rand(32);
     const cred = await navigator.credentials.create({ publicKey: {
       challenge: rand(32),
       rp: { name: 'Open Verse Ai', id: RP_ID },
       user: { id: rand(16), name: 'owner', displayName: 'Open Verse Ai owner' },
       pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
       authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'preferred' },
-      timeout: 60000, attestation: 'none', extensions: { prf: {} },
+      timeout: 60000, attestation: 'none', extensions: { prf: { eval: { first: prfSalt } } },
     } });
-    lsSet(LS.bio, { v: 1, credId: b64u(new Uint8Array(cred.rawId)), prfSalt: b64u(rand(32)), pending: true });
+    const rec = { credId: b64u(new Uint8Array(cred.rawId)), prfSalt: b64u(prfSalt) };
+    const atCreate = prfFirst(cred); // Chrome + iCloud Keychain / Google Password Manager can return it here
+    if (atCreate) return bioWrap(rec, atCreate, key);
+    lsSet(LS.bio, { v: 2, ...rec, pending: true });
+    try { // Chrome: ask once more right away (still the same click). Safari refuses: finish on the next tap.
+      const a = await navigator.credentials.get({ publicKey: bioOpts(rec, true) });
+      return await bioWrap(rec, prfFirst(a), key);
+    } catch (e) { if (e.name === 'NotAllowedError') return 'pending'; throw e; }
   }
-  async function bioEnrollStep2(ownerKey) {
+  async function bioEnrollStep2(key) {
     const rec = lsGet(LS.bio);
     if (!rec || !rec.credId) throw new Error('Start Touch ID setup first.');
-    const a = await navigator.credentials.get({ publicKey: {
-      challenge: rand(32), rpId: RP_ID, userVerification: 'required', timeout: 60000,
-      allowCredentials: [{ type: 'public-key', id: unb64u(rec.credId), transports: ['internal'] }],
-      extensions: { prf: { eval: { first: unb64u(rec.prfSalt) } } },
-    } });
-    const r = a.getClientExtensionResults && a.getClientExtensionResults().prf;
-    const secret = r && r.results && r.results.first ? new Uint8Array(r.results.first) : null;
-    const method = secret ? 'prf' : 'local';
-    const box = await seal(secret ? await hkdfKey(secret) : await localWrapKey(true), JSON.stringify({ key: ownerKey }));
-    lsSet(LS.bio, { ...rec, pending: false, method, ...box, enrolledAt: new Date().toISOString() });
-    return method;
+    const a = await navigator.credentials.get({ publicKey: bioOpts(rec, true) });
+    return bioWrap(rec, prfFirst(a), key);
+  }
+  // A finished Touch ID record that belongs to this device's current vault.
+  function bioReady() {
+    const rec = lsGet(LS.bio);
+    const vault = lsGet(LS.vault);
+    if (!rec || rec.pending || !rec.ct || !vault || vault.v === 2) return null;
+    if (rec.vaultAt && rec.vaultAt !== vault.createdAt) return null; // left over from an older vault
+    return rec;
   }
   async function bioUnlock() {
-    const rec = lsGet(LS.bio);
-    if (!rec || rec.pending || !rec.ct) throw new Error('Touch ID is not set up on this device yet.');
-    const opts = { challenge: rand(32), rpId: RP_ID, userVerification: 'required', timeout: 60000, allowCredentials: [{ type: 'public-key', id: unb64u(rec.credId), transports: ['internal'] }] };
-    if (rec.method === 'prf') opts.extensions = { prf: { eval: { first: unb64u(rec.prfSalt) } } };
-    const a = await navigator.credentials.get({ publicKey: opts });
+    const rec = bioReady();
+    if (!rec) throw Object.assign(new Error('Touch ID is not set up on this device yet.'), { name: 'BioStale' });
+    const a = await navigator.credentials.get({ publicKey: bioOpts(rec, rec.method === 'prf') });
     let wrapKey;
     if (rec.method === 'prf') {
-      const r = a.getClientExtensionResults && a.getClientExtensionResults().prf;
-      if (!r || !r.results || !r.results.first) throw new Error('This browser did not return the Touch ID key. Use your PIN.');
-      wrapKey = await hkdfKey(new Uint8Array(r.results.first));
+      const secret = prfFirst(a);
+      if (!secret) throw Object.assign(new Error('This browser did not return the Touch ID key.'), { name: 'BioStale' });
+      wrapKey = await hkdfKey(secret);
     } else wrapKey = await localWrapKey(false);
-    return JSON.parse(await open(wrapKey, rec)).key;
+    try { return JSON.parse(await open(wrapKey, rec)).key; }
+    catch { throw Object.assign(new Error('Touch ID could not open the saved key.'), { name: 'BioStale' }); }
   }
 
   // ---------- wrong-PIN backoff (5 free tries, then 30 s, 60 s, … up to 1 h) ----------
@@ -180,34 +216,61 @@
     lsSet(LS.fails, f);
   }
 
+  // ---------- device session: stay unlocked on every page until Lock / Forget ----------
+  async function saveDeviceSession(key) {
+    try {
+      const k = await newAesKey(); // fresh on every unlock, non-extractable
+      await idbPut('device', k);
+      const vault = lsGet(LS.vault) || {};
+      lsSet(LS.device, { v: 1, vaultAt: vault.createdAt || null, ...(await seal(k, JSON.stringify({ key }))), at: new Date().toISOString() });
+    } catch { /* no IndexedDB (private window): this page stays unlocked, others ask again */ }
+  }
+  async function resumeDeviceSession(clearIfBad = true) {
+    const rec = lsGet(LS.device);
+    if (!rec) return null;
+    const vault = lsGet(LS.vault);
+    try {
+      if (!vault || rec.vaultAt !== (vault.createdAt || null)) throw new Error('stale');
+      const k = await idbGet('device');
+      if (!k) throw new Error('missing');
+      const key = JSON.parse(await open(k, rec)).key;
+      if (!KEY_RE.test(key)) throw new Error('bad');
+      return key;
+    } catch { if (clearIfBad) await clearDeviceSession(); return null; }
+  }
+  async function clearDeviceSession() {
+    lsSet(LS.device, null);
+    try { await idbPut('device', null); } catch { /* ignore */ }
+  }
+
   // ---------- session ----------
   let ownerKey = null;
-  let idleTimer = null;
   const listeners = [];
   const lockListeners = [];
-  function startSession(key) {
+  function startSession(key, { persist = true } = {}) {
     ownerKey = key;
     lsSet(LS.fails, null);
+    if (persist) saveDeviceSession(key);
     document.documentElement.classList.remove('ova-locked');
     const ov = $('#ova-lock');
     if (ov) { ov.classList.add('hide'); setTimeout(() => { ov.hidden = true; ov.classList.remove('hide'); }, 250); }
-    bumpIdle();
     renderNav();
     listeners.forEach((fn) => { try { fn(key); } catch { /* ignore */ } });
   }
-  function lock() {
+  // Lock this page; also ends the device session unless another tab already did (fromOtherTab).
+  function lock(fromOtherTab) {
+    if (fromOtherTab !== true) clearDeviceSession();
     ownerKey = null;
-    clearTimeout(idleTimer);
     document.documentElement.classList.add('ova-locked');
     lockListeners.forEach((fn) => { try { fn(); } catch { /* ignore */ } });
     render();
   }
-  function bumpIdle() {
-    if (!ownerKey) return;
-    clearTimeout(idleTimer);
-    idleTimer = setTimeout(lock, IDLE_MS);
-  }
-  ['pointerdown', 'keydown', 'scroll', 'touchstart'].forEach((ev) => addEventListener(ev, bumpIdle, { passive: true }));
+  // Lock or Forget in another tab removes ova.device: lock this tab too.
+  addEventListener('storage', (e) => {
+    if (e.key !== LS.device && e.key !== null) return;
+    if (!e.newValue && ownerKey) lock(true);
+    else if (e.newValue && !ownerKey) resumeDeviceSession(false).then((key) => { if (key && !ownerKey) startSession(key, { persist: false }); });
+  });
 
   // ---------- UI ----------
   function overlay() {
@@ -237,7 +300,7 @@
     const ov = overlay();
     const vault = lsGet(LS.vault);
     if (!vault) return renderSetup(ov);
-    const bio = lsGet(LS.bio);
+    const bio = bioReady();
     const twoStep = vault.v === 2;
     ov.innerHTML = `<div class="ova-card">${header(twoStep ? 'Private portal · two-step' : 'Private portal')}
       <label class="ova-label" for="ova-pin">${twoStep ? 'Step 1: enter your passcode' : 'Enter your passcode'}</label>
@@ -268,21 +331,27 @@
     };
     $('#ova-unlock').onclick = go;
     pin.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
-    if (!twoStep && bio && !bio.pending && bio.ct) {
+    if (bio) {
       bioAvailable().then((ok) => { if (!ok) return; $('#ova-bio').hidden = false; $('#ova-or').hidden = false; });
       $('#ova-bio').onclick = async () => {
+        const btn = $('#ova-bio'); btn.disabled = true;
         hint('Waiting for Touch ID…');
         try { startSession(await bioUnlock()); }
         catch (e) {
-          if (e.name === 'NotAllowedError') hint('Touch ID cancelled. Use your PIN.', 'err');
-          else if (e.name === 'OperationError') { hint('Touch ID didn\'t match this device\'s setup. Use your PIN.', 'err'); shake(); }
-          else hint(e.message || 'Touch ID failed. Use your PIN.', 'err');
-        }
+          if (e.name === 'NotAllowedError') hint('Touch ID was cancelled or timed out. Try again, or use your passcode.', 'err');
+          else if (e.name === 'BioStale' || e.name === 'OperationError' || e.name === 'InvalidStateError') {
+            // The saved Touch ID setup no longer matches this browser: drop it so it can be redone.
+            lsSet(LS.bio, null);
+            btn.hidden = true; $('#ova-or').hidden = true; shake();
+            hint('Touch ID needs to be set up again on this browser. Unlock with your passcode, then click "Set up Touch ID" at the top of the page.', 'err');
+          } else hint(`Touch ID failed (${e.name || 'error'}). Use your passcode.`, 'err');
+        } finally { btn.disabled = false; }
       };
     }
     $('#ova-forget').onclick = () => {
       if (!confirm('Remove the saved key and Touch ID from this browser? You will need your owner key to set it up again.')) return;
-      lsSet(LS.vault, null); lsSet(LS.bio, null); lsSet(LS.twostep, null); lsSet(LS.fails, null); render();
+      lsSet(LS.vault, null); lsSet(LS.bio, null); lsSet(LS.twostep, null); lsSet(LS.fails, null);
+      clearDeviceSession(); idbPut('wrap', null).catch(() => {}); render();
     };
     setTimeout(() => pin.focus(), 50);
   }
@@ -335,6 +404,28 @@
       on.title = 'Unlocking needs your PIN and Touch ID together';
       box.append(on);
     } else if (await bioAvailable()) {
+      if (!bioReady()) {
+        const half = lsGet(LS.bio);
+        const sb = document.createElement('button');
+        sb.className = 'ova-nav-btn';
+        sb.textContent = half && half.pending ? 'Finish Touch ID setup' : 'Set up Touch ID';
+        sb.title = 'Unlock this browser with Touch ID / Face ID instead of typing your passcode';
+        sb.onclick = async () => {
+          if (!ownerKey) return;
+          sb.disabled = true;
+          try {
+            const cur = lsGet(LS.bio);
+            const r = cur && cur.pending ? await bioEnrollStep2(ownerKey) : await bioEnrollStep1(ownerKey);
+            if (r === 'pending') { sb.textContent = 'Finish Touch ID setup'; alert('Almost done: click "Finish Touch ID setup" and touch the sensor once more.'); return; }
+            alert('Touch ID is on for this browser. Next time, click "Unlock with Touch ID / Face ID".');
+            renderNav();
+          } catch (e) {
+            if (e.name === 'NotAllowedError') alert('Touch ID setup was cancelled or timed out. Nothing changed.');
+            else { lsSet(LS.bio, null); alert(`Touch ID setup failed (${e.name}: ${e.message}). Nothing changed.`); renderNav(); }
+          } finally { sb.disabled = false; }
+        };
+        box.append(sb);
+      }
       const pending = lsGet(LS.twostep);
       const tb = document.createElement('button');
       tb.className = 'ova-nav-btn';
@@ -417,9 +508,10 @@
     onLock: (fn) => { lockListeners.push(fn); },
   };
 
-  function boot() {
+  async function boot() {
     ssClear();
-    render();
+    const key = lsGet(LS.vault) ? await resumeDeviceSession() : null;
+    if (key) startSession(key, { persist: false }); else render();
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
 })();
