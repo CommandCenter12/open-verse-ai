@@ -69,11 +69,13 @@ async function plan(request, page, skill) {
 }
 
 // ---------- edits ----------
-async function editGoogleDoc(tab, docId, request, skill) {
+// approve(plan, title) → Promise<boolean>: lets the agent ask before changing the doc.
+async function editGoogleDoc(tab, docId, request, skill, approve) {
   const doc = await getDoc(docId);
   const text = OVAGDocs.flatten(doc).text;
   if (text.length > MAX_DOC_CHARS) throw new Error('This doc is too long to edit in one go (over 30,000 characters).');
   const p = await plan(request, { kind: 'gdoc', url: tab.url, title: doc.title || tab.title, text }, skill);
+  if (approve && !(await approve(p, doc.title))) return { ...p, done: 0, failed: [], declined: true, undo: null };
   let done = 0;
   const failed = [];
   for (const a of p.actions) {
@@ -105,10 +107,11 @@ async function editWebPage(tab, request, skill) {
   return { ...p, done: result.done + css.length, failed: result.failed, undo: 'web' };
 }
 
-async function edit({ tabId, request, skill }) {
+async function edit({ tabId, request, skill, approve }) {
   const tab = await chrome.tabs.get(tabId);
   const docId = OVAGDocs.docIdFrom(tab.url);
-  const result = docId ? await editGoogleDoc(tab, docId, request, skill) : await editWebPage(tab, request, skill);
+  const result = docId ? await editGoogleDoc(tab, docId, request, skill, approve) : await editWebPage(tab, request, skill);
+  if (result.declined) return result;
   await session.set({ ['last:' + tabId]: { request, summary: result.summary, done: result.done, failed: result.failed, undo: result.undo, at: Date.now() } });
   return result;
 }
@@ -125,9 +128,17 @@ async function undo({ tabId }) {
 }
 
 // ---------- agent (side panel → /v1/agent, tool loop here) ----------
+const API_TIMEOUT_MS = 100000;
 async function apiPost(path, body) {
   const key = await ownerKey();
-  const r = await fetch((await apiBase()) + path, { method: 'POST', headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), API_TIMEOUT_MS);
+  let r;
+  try {
+    r = await fetch((await apiBase()) + path, { method: 'POST', headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: ctrl.signal });
+  } catch (e) {
+    throw new Error(e && e.name === 'AbortError' ? 'Open Verse Ai took too long to answer. Try again.' : "Couldn't reach Open Verse Ai. Check your internet connection and try again.");
+  } finally { clearTimeout(timer); }
   const d = await r.json().catch(() => ({}));
   if (r.status === 401) { await session.remove(['key', 'at']); throw new Error('Session ended. Unlock again.'); }
   if (!r.ok) throw new Error((d.error && d.error.message) || `Request failed (HTTP ${r.status}).`);
@@ -189,6 +200,21 @@ async function runClientTool(call, ctx) {
   try {
     switch (call.name) {
       case 'read_current_tab': return await readCurrentTab(ctx.windowId);
+      case 'edit_page': {
+        const tab = await currentTab(ctx.windowId);
+        if (!tab || !tab.url) return { error: 'No permission to edit this tab. Click the Open Verse Ai icon while on the page, or turn on "Read any tab" in Settings.' };
+        if (BLOCKED.test(tab.url)) return { error: "Chrome doesn't let extensions change this page." };
+        const request = String(a.request || '').replace(/\s+/g, ' ').trim().slice(0, 2000);
+        if (request.length < 3) return { error: 'Say what to change.' };
+        const approve = async (p, title) => {
+          const q = OVAAgent.confirmDocPlan(p.actions || [], ctx.steps, title);
+          return q ? ctx.confirm(q) : true;
+        };
+        const r = await edit({ tabId: tab.id, request, skill: ctx.skill, approve });
+        if (r.declined) return { error: 'The user said no: the doc was not changed.' };
+        ctx.edited = { tabId: tab.id, web: r.undo === 'web' && r.done > 0 };
+        return { edited: true, summary: r.summary, changes_made: r.done, skipped: (r.failed || []).slice(0, 5), undo: r.undo === 'web' ? 'Undo button in the panel (until the page reloads)' : r.undo };
+      }
       case 'save_memory': {
         const q = OVAAgent.confirmFor(call, ctx.steps);
         if (q && !(await ctx.confirm(q))) return { error: 'The user said no: not saved.' };
@@ -226,24 +252,25 @@ async function runClientTool(call, ctx) {
 
 // Tools the extension can offer right now (Docs tools only once Google sign-in is set up).
 async function clientTools() {
-  const base = ['read_current_tab', 'save_memory'];
+  const base = ['read_current_tab', 'save_memory', 'edit_page'];
   return (await googleToken()) ? [...base, 'search_docs', 'read_doc', 'create_doc', 'edit_doc'] : base;
 }
 
 // One user turn: call /v1/agent until it answers, running the tools it asks for in between.
-async function runAgent({ messages, windowId, model }, post, confirm) {
+async function runAgent({ messages, windowId, model, skill }, post, confirm) {
   const { profile = '' } = await store.get('profile');
   const steps = [];
   const tab = await currentTab(windowId);
   const tabInfo = tab && !BLOCKED.test(tab.url || '') ? { title: tab.title || '', url: tab.url || '' } : undefined;
   const tools = await clientTools();
+  const ctx = { windowId, steps, confirm, skill, edited: null };
   for (let i = 0; i < MAX_AGENT_REQUESTS; i++) {
-    const r = await apiPost('/v1/agent', { messages, steps, client_tools: tools, profile, ...(tabInfo ? { tab: tabInfo } : {}), ...(model ? { model } : {}) });
+    const r = await apiPost('/v1/agent', { messages, steps, client_tools: tools, profile, ...(tabInfo ? { tab: tabInfo } : {}), ...(model ? { model } : {}), ...(skill ? { skill } : {}) });
     for (const s of r.steps || []) { steps.push(s); post({ type: 'step', label: OVAAgent.label(s.name, s.args), error: Boolean(s.result && s.result.error) }); }
-    if (r.done) return { answer: r.answer, sources: r.sources || [], model: r.model, steps: steps.map((s) => s.name) };
+    if (r.done) return { answer: r.answer, sources: r.sources || [], model: r.model, steps: steps.map((s) => s.name), edited: ctx.edited || null };
     for (const c of r.calls || []) {
       post({ type: 'step', label: OVAAgent.label(c.name, c.args), running: true });
-      const result = await runClientTool(c, { windowId, steps, confirm });
+      const result = await runClientTool(c, ctx);
       steps.push({ name: c.name, args: c.args, result });
       post({ type: 'step', label: OVAAgent.label(c.name, c.args), error: Boolean(result && result.error), done: true });
     }
@@ -268,8 +295,13 @@ chrome.runtime.onConnect.addListener((port) => {
     if (!msg) return;
     if (msg.type === 'confirm-reply' && waiting.has(msg.id)) { waiting.get(msg.id)(msg.ok === true); waiting.delete(msg.id); return; }
     if (msg.type !== 'run') return;
+    // Chrome stops an idle service worker after ~30 s, and a slow /v1/agent call (a model that thinks,
+    // then a second step) doesn't count as activity. That killed the port ("The agent stopped").
+    // Calling an extension API resets the idle timer, so tick one while the turn runs.
+    const keepAlive = setInterval(() => { chrome.runtime.getPlatformInfo(() => {}); post({ type: 'alive' }); }, 15000);
     try { post({ type: 'done', ...(await runAgent(msg, post, confirm)) }); }
     catch (e) { post({ type: 'error', error: String((e && e.message) || e) }); }
+    finally { clearInterval(keepAlive); }
   });
 });
 

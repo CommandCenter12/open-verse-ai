@@ -39,3 +39,12 @@ test('Drive query escapes quotes and only finds Google Docs', () => {
   assert.equal(A.driveQuery("Bob's \\ plan"), "mimeType='application/vnd.google-apps.document' and trashed=false and name contains 'Bob\\'s \\\\ plan'");
   assert.equal(A.driveQuery(''), "mimeType='application/vnd.google-apps.document' and trashed=false");
 });
+
+test('edit_page on a Google Doc asks before overwrites, or after outside text', () => {
+  assert.equal(A.confirmDocPlan([{ type: 'style', find: 'x', bold: true }, { type: 'insert', text: 'Hi' }], []), null);
+  const q = A.confirmDocPlan([{ type: 'replace', find: 'teh', text: 'the' }, { type: 'insert', text: 'Summary' }], [], 'Essay');
+  assert.match(q.title, /Make 2 changes to "Essay"/);
+  assert.match(q.detail, /replace "teh" → the/);
+  assert.ok(A.confirmDocPlan([{ type: 'insert', text: 'x' }], [{ name: 'web_search' }]));
+  assert.equal(A.confirmDocPlan([], [{ name: 'web_search' }]), null);
+});

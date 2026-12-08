@@ -38,11 +38,6 @@
   <!-- Ask about this page -->
   <section id="main" hidden>
     <div class="page" id="page"><span class="dot"></span><span id="page-title">This page</span></div>
-    <div class="modes" role="tablist">
-      <button class="mode" id="mode-agent" role="tab" aria-selected="true" title="Chat with your agent: it reads this tab, searches the web, checks your portfolio and works in Google Docs">Agent</button>
-      <button class="mode" id="mode-ask" role="tab" aria-selected="false">Ask</button>
-      <button class="mode" id="mode-edit" role="tab" aria-selected="false" title="Let the AI change this page: type, delete, highlight, add boxes">Edit page</button>
-    </div>
     <div id="chat" class="chat" hidden></div>
     <div id="confirm" class="confirm" hidden role="alertdialog" aria-labelledby="confirm-title">
       <p id="confirm-title"></p>
@@ -52,17 +47,12 @@
     <div class="quick" id="quick"></div>
     <div class="quick" id="skill-chips" hidden></div>
     <div class="box">
-      <textarea id="question" rows="3" placeholder="Ask about this page…"></textarea>
+      <textarea id="question" rows="3" placeholder="Ask anything, or tell it what to change on this page. &quot;Remember that…&quot; saves to memory."></textarea>
       <div class="row">
-        <label class="toggle" id="use-page-wrap" title="Send this page's text (or the text you highlighted)"><input type="checkbox" id="use-page" checked> Use this page</label>
-        <button class="pill" id="web" aria-pressed="false" title="Search the live web for this question">Web</button>
-        <button class="pill" id="think" aria-pressed="false" title="Qwen + Llama + Gemma work together (slower)">Think</button>
         <button id="ask" class="send" aria-label="Ask">↑</button>
       </div>
     </div>
     <div class="row" id="agent-bar" hidden><button class="link" id="new-chat">New chat</button></div>
-    <label class="toggle small-print" id="save-chat-wrap"><input type="checkbox" id="save-chat" checked> Save in my chats</label>
-    <div id="answer" class="answer" hidden></div>
     <div id="edit-result" class="answer" hidden>
       <p id="edit-summary"></p>
       <div class="meta" id="edit-meta"></div>

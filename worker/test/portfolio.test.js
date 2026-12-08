@@ -54,7 +54,9 @@ test('the bot (priority key) can push; only owner keys can read; public keys can
 test('latest snapshot: days left from end_date, today\'s P&L from the first snapshot, stale flag', async () => {
   const DB = d1();
   const now = new Date('2026-12-07T20:00:00Z');
-  assert.match((await latestPortfolio(DB, now)).error, /No portfolio snapshot/);
+  const none = await latestPortfolio(DB, now);
+  assert.equal(none.error, 'no_snapshot_yet');
+  assert.match(none.message, /hasn't sent a snapshot/);
   await saveSnapshot(DB, validateSnapshot({ as_of: '2026-12-07T14:30:00Z', equity: 10000 }));
   await saveSnapshot(DB, validateSnapshot({ as_of: '2026-12-07T19:30:00Z', equity: 10150, experiment: { end_date: '2026-12-10' } }));
   const p = await latestPortfolio(DB, now);
