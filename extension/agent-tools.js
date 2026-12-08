@@ -64,13 +64,30 @@
     return null;
   }
 
+  // edit_page on a Google Doc: ask before anything that overwrites or deletes text, or before any edit
+  // once the turn has read outside text. Web page edits stay on screen only (Undo puts them back).
+  const OVERWRITES = new Set(['replace', 'delete']);
+  function confirmDocPlan(actions, steps, docTitle) {
+    if (!actions.length) return null;
+    if (!actions.some((a) => OVERWRITES.has(a.type)) && !tainted(steps)) return null;
+    const line = (a) => {
+      const find = a.find ? ` "${String(a.find).slice(0, 50)}"` : '';
+      const text = a.text ? `${a.type === 'replace' ? ' → ' : ': '}${String(a.text).slice(0, 90)}` : '';
+      return `• ${a.type}${find}${text}`;
+    };
+    return {
+      title: `Make ${actions.length} change${actions.length === 1 ? '' : 's'} to ${docTitle ? `"${docTitle}"` : 'this Google Doc'}?`,
+      detail: actions.slice(0, 12).map(line).join('\n') + (actions.length > 12 ? `\n…and ${actions.length - 12} more` : ''),
+    };
+  }
+
   // What the side panel shows while a tool runs.
   const LABELS = {
     read_current_tab: 'Reading this page', save_memory: 'Saving to memory', search_docs: 'Searching your Google Docs', read_doc: 'Reading the doc',
-    create_doc: 'Creating a Google Doc', edit_doc: 'Editing the doc', web_search: 'Searching the web', get_portfolio_status: 'Checking your portfolio',
+    create_doc: 'Creating a Google Doc', edit_doc: 'Editing the doc', edit_page: 'Editing this page', web_search: 'Searching the web', get_portfolio_status: 'Checking your portfolio',
     get_stock_quote: 'Getting a quote', get_weather: 'Checking the weather', calculate: 'Calculating',
   };
   const label = (name, args = {}) => (LABELS[name] || name) + (name === 'web_search' && args.query ? `: ${String(args.query).slice(0, 60)}` : name === 'search_docs' && args.query ? `: ${String(args.query).slice(0, 60)}` : '');
 
-  root.OVAAgent = { UNTRUSTED, tainted, driveQuery, editRequests, confirmFor, label, BIG_EDIT_CHARS };
+  root.OVAAgent = { UNTRUSTED, tainted, driveQuery, editRequests, confirmFor, confirmDocPlan, label, BIG_EDIT_CHARS };
 })(typeof self !== 'undefined' ? self : globalThis);

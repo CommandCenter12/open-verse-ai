@@ -9,7 +9,8 @@
 // the same request, and come back in `steps` so the extension keeps them in its transcript.
 import { HttpError } from './http.js';
 import { TOOL_DEFS, CALC_TOOL, parseToolCalls, runTool } from './tools.js';
-import { MODELS, runModel, textOf, memoryBlock, fenceText } from './general.js';
+import { MODELS, runModel, textOf, memoryBlock, fenceText, skillBlock } from './general.js';
+import { validateSkill } from './qa.js';
 import { latestPortfolio } from './portfolio.js';
 
 export const AGENT_BODY_BYTES = 256 * 1024;
@@ -42,6 +43,11 @@ export const CLIENT_TOOLS = [
       text: { type: 'string', description: 'e.g. "Prefers answers as short bullet points."' },
       kind: { type: 'string', enum: ['fact', 'preference', 'correction'] },
     }, ['text']),
+  },
+  {
+    name: 'edit_page',
+    description: 'Change the web page or Google Doc open in the current tab: fix grammar or spelling, rewrite or replace text, highlight, bold, add headings, bullets, boxes or tables, add a summary, hide ads, dark mode, bigger text. Pass the user\'s instruction in their own words (plus any text you wrote for it). The extension plans and applies the edits; the user confirms before a Google Doc is changed.',
+    parameters: obj({ request: { type: 'string', description: 'e.g. "Fix the grammar without changing my meaning" or "Add a box at the top with this summary: …"' } }, ['request']),
   },
   {
     name: 'search_docs',
@@ -79,7 +85,8 @@ export const AGENT_PROMPT = [
   '- "this page", "this article", "here", "this doc", or anything about what is on screen: read_current_tab.',
   '- their money, P&L, positions, the trading bot, the Command Center, the experiment or the investor votes: get_portfolio_status.',
   '- news, recent events, facts that may have changed: web_search. A share price: get_stock_quote. Any arithmetic: calculate.',
-  '- Google Docs: search_docs, read_doc, create_doc, edit_doc.',
+  '- they ask to change, edit, fix, highlight, restyle, hide or add something on the page or Google Doc they are looking at: edit_page with their instruction. Don\'t answer with the edited text instead of making the edit.',
+  '- other Google Docs: search_docs, read_doc, create_doc, edit_doc (edit_doc is for a doc found by id, or for adding text you wrote).',
   '- when they tell you something lasting about themselves, their goals, projects or preferences ("remember that…", "I prefer…", "my goal is…"): save_memory, then confirm in one line.',
   'Chain tools when a task needs several steps (for example read_current_tab, then web_search, then create_doc with a summary). Call tools only through function calls, one step at a time, and stop as soon as you have what you need.',
   'When you are done, write the final answer in plain text; short bullets and **bold** are fine. Give money with its sign, currency and % (e.g. +$412.50, +1.2%). Never invent numbers: if a tool failed or returned nothing, say so. When you used web results, name the sites and include their https links.',
@@ -111,9 +118,10 @@ export function validateAgent(body) {
   if (body.profile !== undefined && typeof body.profile !== 'string') throw bad('invalid_profile', '"profile" must be text.');
   const profile = clip(body.profile || '', MAX_PROFILE_CHARS).trim();
   const tab = body.tab && typeof body.tab === 'object' ? { title: clip(body.tab.title, 200), url: clip(body.tab.url, 300) } : null;
+  const skill = validateSkill(body.skill);
   const model = body.model === undefined || body.model === 'auto' ? 'auto' : body.model;
   if (model !== 'auto' && !MODELS[model]) throw bad('invalid_model', `Unknown model "${model}".`);
-  return { messages: msgs, steps: cleanSteps, clientTools: [...new Set(tools)], profile, tab, model };
+  return { messages: msgs, steps: cleanSteps, clientTools: [...new Set(tools)], profile, tab, model, skill };
 }
 
 // Tool output is fenced as data so text inside a page can't close the block and pose as instructions.
@@ -144,7 +152,7 @@ const sameCall = (a, b) => a.name === b.name && JSON.stringify(a.args) === JSON.
 
 // One /v1/agent request. deps: { loadMemory?: () => memory, reserve: () => {ok, reason}, where }
 export async function agentStep(env, input, deps = {}) {
-  const { messages, clientTools, profile, tab, model } = input;
+  const { messages, clientTools, profile, tab, model, skill } = input;
   const steps = [...input.steps];
   const memory = deps.loadMemory ? await deps.loadMemory(messages[messages.length - 1].content).catch(() => null) : null;
   const offered = [...SERVER_TOOLS, ...CLIENT_TOOLS.filter((t) => clientTools.includes(t.name))];
@@ -154,7 +162,7 @@ export async function agentStep(env, input, deps = {}) {
   let modelUsed = null;
   for (let call = 0; call < MAX_MODEL_CALLS; call++) {
     const canCall = steps.length < MAX_STEPS && call < MAX_MODEL_CALLS - 1;
-    const system = AGENT_PROMPT + contextBlock(tab) + profileBlock(profile) + memoryBlock(memory) + stepsBlock(steps) +
+    const system = AGENT_PROMPT + contextBlock(tab) + profileBlock(profile) + memoryBlock(memory) + skillBlock(skill) + stepsBlock(steps) +
       (canCall ? '' : '\nYou have used all tool steps for this turn. Write the final answer now from what you have. Do not call tools.');
     const reserved = await deps.reserve();
     if (!reserved.ok) throw new HttpError(429, 'general_quota', `AI quota used up (${reserved.reason}). Try again later.`);

@@ -1,7 +1,7 @@
 // Open Verse Ai Chrome extension side panel (popup.html is loaded as the side panel).
-// - Agent mode: a chat whose tool loop runs in background.js (/v1/agent). It can read this tab, search the
-//   web, check the trading bot's portfolio, save memory and work in Google Docs, and asks you before
-//   overwriting a doc or saving memory after it read outside text.
+// - One Ask box: a chat whose tool loop runs in background.js (/v1/agent). It answers directly or uses
+//   tools on its own (read this tab, web search, portfolio, memory, Google Docs, edit this page), and asks
+//   you before overwriting a doc or saving memory after it read outside text.
 // - Owner key encrypted with a passcode (5+ characters) (PBKDF2-SHA256 600k → AES-GCM), stored in chrome.storage.local.
 // - While unlocked, the key sits in chrome.storage.session (memory only, gone when Chrome closes) for 15 minutes.
 // - The page is read ONLY when you ask (activeTab + scripting), and sent as an attachment the API treats as data.
@@ -10,8 +10,7 @@
 // - Skills: saved instructions (chrome.storage.local) sent with a question or edit when you turn one on.
 (() => {
   const DEFAULT_API = 'https://open-verse-ai.boukeilehm.workers.dev';
-  const CHAT_PAGE = 'https://commandcenter12.github.io/open-verse-ai/chat.html';
-  const ITER = 600000, UNLOCK_MS = 15 * 60 * 1000, MAX_PAGE_CHARS = 15000;
+  const ITER = 600000, UNLOCK_MS = 15 * 60 * 1000;
   const KEY_RE = /^ova_[A-Za-z0-9_-]{43}$/;
   const $ = (s) => document.querySelector(s);
   const enc = new TextEncoder(), dec = new TextDecoder();
@@ -19,7 +18,7 @@
   const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
   const store = chrome.storage.local, session = chrome.storage.session;
   const status = (t, kind = '') => { $('#status').textContent = t; $('#status').className = 'status ' + kind; };
-  let apiBase = DEFAULT_API, ownerKey = null, think = false, web = false, mode = 'agent', skills = [], activeSkill = null, editingSkill = null, tabNow = null;
+  let apiBase = DEFAULT_API, ownerKey = null, skills = [], activeSkill = null, editingSkill = null, tabNow = null;
   const MAX_SKILLS = 30;
   const send = (msg) => new Promise((resolve, reject) => chrome.runtime.sendMessage(msg, (r) => {
     if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
@@ -65,7 +64,6 @@
     $('#page-title').textContent = tab ? (tab.title || tab.url || 'This page') : 'No page';
     showTab(tab);
     await loadSkills();
-    setMode(mode);
     await loadChat();
     // The last edit on this tab (the popup may have closed while it ran).
     if (tab) {
@@ -77,45 +75,32 @@
   // The side panel stays open while you switch tabs: keep the tab line current.
   function showTab(tab) {
     tabNow = tab;
-    $('#page').classList.remove('blocked'); $('#mode-edit').disabled = false; $('#use-page').checked = true;
+    $('#page').classList.remove('blocked');
     $('#page-title').textContent = tab ? (tab.title || tab.url || 'This page') : 'No page';
     const why = tab && blockedReason(tab.url);
-    if (why) { $('#page').classList.add('blocked'); $('#page-title').textContent = why; $('#use-page').checked = false; $('#mode-edit').disabled = true; if (mode === 'edit') setMode('agent'); }
-    else if (mode !== 'agent') setMode(mode);
+    if (why) { $('#page').classList.add('blocked'); $('#page-title').textContent = why; }
+    renderChips();
   }
   const refreshTab = async () => { if (!$('#main').hidden) showTab(await activeTab()); };
   chrome.tabs.onActivated.addListener(refreshTab);
   chrome.tabs.onUpdated.addListener((id, info) => { if (tabNow && id === tabNow.id && (info.title || info.url)) refreshTab(); });
 
-  // ---------- modes: Agent / Ask / Edit page ----------
+  // ---------- quick actions (Google Doc chips only on a Doc) ----------
   const isDoc = () => Boolean(tabNow && OVAGDocs.docIdFrom(tabNow.url));
   const QUICK = {
-    agent: [['My P&L today', 'How much money am I up or down today and overall? Include open positions and days left.'], ['Summarize this tab', 'Summarize the page I have open.'], ['News on my positions', 'Check my portfolio, then search the web for news on my open positions.']],
-    ask: [['Summarize', 'Summarize this page in simple words.'], ['Explain simply', "Explain the main idea of this page simply, like I'm in 9th grade."], ['Study guide', 'Make a study guide from this page: key terms, main ideas, and 5 practice questions.']],
-    web: [['Dark mode', 'Make this page dark mode with easy-to-read text.'], ['Hide ads & popups', 'Hide ads, cookie banners, popups and sidebars.'], ['Bigger text', 'Make the text bigger and easier to read.'], ['Highlight key points', 'Highlight the most important sentences in yellow.']],
-    gdoc: [['Fix grammar', 'Fix spelling and grammar mistakes without changing my meaning.'], ['Highlight key points', 'Highlight the most important sentences in yellow.'], ['Add summary box', 'Add a box at the top with a 3-sentence summary of the document.'], ['Add headings', 'Turn the section titles into headings.']],
+    all: [['My P&L today', 'How much money am I up or down today and overall? Include open positions and days left.'], ['Summarize this tab', 'Summarize the page I have open.'], ['News on my positions', 'Check my portfolio, then search the web for news on my open positions.']],
+    gdoc: [['Fix grammar', 'Fix the spelling and grammar in this doc without changing my meaning.'], ['Add summary', 'Add a box at the top of this doc with a 3-sentence summary of it.'], ['Highlight key points', 'Highlight the most important sentences in this doc in yellow.']],
   };
-  function setMode(m) {
-    mode = m;
-    $('#mode-agent').setAttribute('aria-selected', String(m === 'agent'));
-    $('#mode-ask').setAttribute('aria-selected', String(m === 'ask'));
-    $('#chat').hidden = $('#agent-bar').hidden = m !== 'agent' || !chat.length;
-    if (m === 'agent') { $('#answer').hidden = $('#edit-result').hidden = true; }
-    $('#mode-edit').setAttribute('aria-selected', String(m === 'edit'));
-    $('#use-page-wrap').hidden = $('#save-chat-wrap').hidden = $('#think').hidden = $('#web').hidden = m !== 'ask';
-    $('#question').placeholder = m === 'agent' ? 'Ask anything. "Remember that…" saves to memory.' : m === 'edit' ? (isDoc() ? 'What should I change in this doc? e.g. "add a table of the dates"' : 'What should I change on this page?') : 'Ask about this page…';
-    const set = QUICK[m === 'agent' ? 'agent' : m === 'ask' ? 'ask' : isDoc() ? 'gdoc' : 'web'];
+  function renderChips() {
+    const set = [...QUICK.all, ...(isDoc() ? QUICK.gdoc : [])];
     $('#quick').replaceChildren(...set.map(([label, q]) => {
       const b = document.createElement('button');
       b.className = 'chip'; b.textContent = label;
-      b.addEventListener('click', () => { $('#question').value = q; go(q); });
+      b.addEventListener('click', () => go(q));
       return b;
     }));
   }
-  $('#mode-agent').addEventListener('click', () => setMode('agent'));
-  $('#mode-ask').addEventListener('click', () => setMode('ask'));
-  $('#mode-edit').addEventListener('click', () => setMode('edit'));
-  const go = (q) => (mode === 'edit' ? editPage(q) : mode === 'agent' ? agentTurn(q) : ask(q));
+  const go = (q) => agentTurn(q);
 
   // ---------- agent chat (loop runs in background.js) ----------
   const MAX_TURNS = 20;
@@ -140,7 +125,7 @@
   }
   function renderChat() {
     $('#chat').replaceChildren(...chat.map(msgEl));
-    $('#chat').hidden = $('#agent-bar').hidden = mode !== 'agent' || !chat.length;
+    $('#chat').hidden = $('#agent-bar').hidden = !chat.length;
     $('#chat').scrollTop = $('#chat').scrollHeight;
   }
   function askConfirm(m, port) {
@@ -157,12 +142,13 @@
   $('#confirm-no').addEventListener('click', () => answerConfirm(false));
   $('#new-chat').addEventListener('click', async () => { if (running) return; chat = []; await saveChat(); renderChat(); status(''); });
   async function agentTurn(raw) {
-    const text = raw.trim();
+    const { skill, question } = pickSkill(raw.trim());
+    const text = question.trim();
     if (!text) return status('Type a message or tap a button.', 'err');
     if (text.length > 4000) return status('Messages can be up to 4,000 characters.', 'err');
     if (running) return;
     running = true; $('#ask').disabled = true; $('#question').value = '';
-    chat.push({ role: 'user', content: text }); renderChat();
+    chat.push({ role: 'user', content: text }); renderChat(); $('#edit-result').hidden = true;
     const stepsEl = document.createElement('div'); stepsEl.className = 'steps';
     $('#chat').append(stepsEl); status('Thinking…');
     const port = chrome.runtime.connect({ name: 'agent' });
@@ -175,12 +161,15 @@
         if (m.running) line.dataset.running = '1';
         stepsEl.append(line); $('#chat').scrollTop = $('#chat').scrollHeight; status(m.running ? m.label + '…' : 'Thinking…');
       } else if (m.type === 'confirm') { status('Waiting for you to confirm…'); askConfirm(m, port); }
-      else if (m.type === 'done') { chat.push({ role: 'assistant', content: m.answer || 'No answer.', sources: m.sources, model: m.model, steps: m.steps }); status(''); await finish(); renderChat(); }
-      else if (m.type === 'error') { chat.pop(); status(m.error, 'err'); $('#question').value = text; await finish(); renderChat(); if (/Unlock again|Locked/.test(m.error)) { await session.remove(['key', 'at']); show('locked'); } }
+      else if (m.type === 'done') {
+        chat.push({ role: 'assistant', content: m.answer || 'No answer.', sources: m.sources, model: m.model, steps: m.steps }); status(''); await finish(); renderChat();
+        if (m.edited && m.edited.web) { undoTab = m.edited.tabId; $('#edit-summary').textContent = 'Changed this page.'; $('#edit-meta').textContent = 'Only on your screen until the page reloads.'; $('#undo').hidden = false; $('#edit-result').hidden = false; }
+      }
+      else if (m.type === 'error') { chat.pop(); status(m.error, 'err'); $('#question').value = raw; await finish(); renderChat(); if (/Unlock again|Locked/.test(m.error)) { await session.remove(['key', 'at']); show('locked'); } }
     });
     port.onDisconnect.addListener(() => { if (running) { status('The agent stopped. Try again.', 'err'); running = false; $('#ask').disabled = false; } });
     const windowId = (await chrome.windows.getCurrent()).id;
-    port.postMessage({ type: 'run', windowId, messages: chat.slice(-MAX_TURNS).map((x) => ({ role: x.role, content: x.content.slice(0, 4000) })) });
+    port.postMessage({ type: 'run', windowId, ...(skill ? { skill: { name: skill.name, instructions: skill.instructions } } : {}), messages: chat.slice(-MAX_TURNS).map((x) => ({ role: x.role, content: x.content.slice(0, 4000) })) });
   }
 
   // ---------- memory: profile + saved facts ----------
@@ -302,7 +291,6 @@
 
   // ---------- editing the page ----------
   function showEditResult(r) {
-    $('#answer').hidden = true;
     $('#edit-summary').textContent = r.summary || 'Done.';
     const failed = r.failed || [];
     const meta = [`${r.done || 0} change${r.done === 1 ? '' : 's'} made`];
@@ -313,20 +301,9 @@
     if (r.undo && r.undo !== 'web') $('#edit-meta').textContent += ' · ' + r.undo;
     $('#edit-result').hidden = false;
   }
-  async function editPage(raw) {
-    const { skill, question } = pickSkill(raw.trim());
-    if (question.length < 3) return status('Say what to change.', 'err');
-    if (question.length > 500) return status('Keep it under 500 characters.', 'err');
-    if (!tabNow) return status('No open tab.', 'err');
-    $('#ask').disabled = true; $('#edit-result').hidden = true; $('#answer').hidden = true;
-    status((isDoc() ? 'Reading your doc and planning edits' : 'Reading the page and planning edits') + (skill ? ` with "${skill.name}"` : '') + '…');
-    try {
-      const r = await send({ type: 'edit', tabId: tabNow.id, request: question, skill: skill ? { name: skill.name, instructions: skill.instructions } : undefined });
-      showEditResult(r); status('');
-    } catch (e) { status(e.message, 'err'); } finally { $('#ask').disabled = false; }
-  }
+  let undoTab = null; // the tab the agent last edited
   $('#undo').addEventListener('click', async () => {
-    try { const r = await send({ type: 'undo', tabId: tabNow.id }); $('#edit-result').hidden = true; status(r.undone ? 'Undone.' : 'Nothing to undo (the page may have reloaded).', 'ok'); } catch (e) { status(e.message, 'err'); }
+    try { const r = await send({ type: 'undo', tabId: undoTab || tabNow.id }); $('#edit-result').hidden = true; status(r.undone ? 'Undone.' : 'Nothing to undo (the page may have reloaded).', 'ok'); } catch (e) { status(e.message, 'err'); }
   });
 
   // ---------- setup / unlock / lock ----------
@@ -369,7 +346,7 @@
   }
   $('#unlock').addEventListener('click', unlock);
   $('#pin').addEventListener('keydown', (e) => { if (e.key === 'Enter') unlock(); });
-  $('#lock').addEventListener('click', async () => { ownerKey = null; await session.remove(['key', 'at']); $('#answer').hidden = true; status('Locked.'); show('locked'); });
+  $('#lock').addEventListener('click', async () => { ownerKey = null; await session.remove(['key', 'at']); status('Locked.'); show('locked'); });
   $('#forget').addEventListener('click', async () => {
     if (!confirm('Remove the saved key from this extension? You will need your owner key to set it up again.')) return;
     await store.remove(['vault', 'fails', 'until']); await session.remove(['key', 'at']); status(''); show('setup');
@@ -387,63 +364,7 @@
     if (/^https:\/\/(chrome\.google\.com\/webstore|chromewebstore\.google\.com)/i.test(url)) return 'Chrome blocks extensions on the Web Store.';
     return null;
   }
-  // Turns Chrome's error into a reason you can act on.
-  function explain(err, url) {
-    const m = String((err && err.message) || err);
-    if (/^file:/i.test(url || '') || /file:\/\//i.test(m)) return 'To read files on your Mac: chrome://extensions → Open Verse Ai → Details → turn on "Allow access to file URLs".';
-    if (/\.pdf($|\?)/i.test(url || '')) return "Chrome's PDF viewer can't be read by extensions. Download the PDF and add it with + in the chat page.";
-    if (/Cannot access|cannot be scripted|extensions gallery|chrome:\/\//i.test(m)) return "Chrome doesn't allow extensions on this page.";
-    if (/activeTab|permission/i.test(m)) return 'Click the Open Verse Ai icon (or press ⌘⇧O) on the page first, then ask.';
-    return m;
-  }
-  async function readPage() {
-    const tab = await activeTab();
-    if (!tab) throw new Error('No open tab to read.');
-    const why = blockedReason(tab.url);
-    if (why) throw new Error(why);
-    const docId = OVAGDocs.docIdFrom(tab.url);
-    if (docId) {
-      // Google Docs draws text on a canvas; its export link gives the real text (with your sign-in).
-      let d;
-      try { [{ result: d }] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: OVAPage.readGoogleDocText, args: [docId] }); }
-      catch (err) {
-        try { d = { ...(await send({ type: 'gdoc-text', docId })), url: tab.url }; }
-        catch { throw new Error("Couldn't read this doc. Sign in with Google under Settings → Google Docs, or use File → Download → .txt and add it with + in the chat page."); }
-      }
-      if (!d || !d.text.trim()) throw new Error('This doc is empty.');
-      const clean = d.text.replace(/\r/g, '').replace(/\n{3,}/g, '\n\n').trim();
-      return { ...d, selection: false, text: clean.slice(0, MAX_PAGE_CHARS), cut: clean.length > MAX_PAGE_CHARS };
-    }
-    let res;
-    try {
-      [res] = await chrome.scripting.executeScript({
-      target: { tabId: tab.id },
-      // Runs in the page: highlighted text if any, else the visible text of the page.
-      func: () => {
-        const sel = String(window.getSelection ? window.getSelection() : '').trim();
-        const text = sel || (document.body ? document.body.innerText : '');
-        return { title: document.title, url: location.href, selection: Boolean(sel), text };
-      },
-      });
-    } catch (err) { throw new Error(explain(err, tab.url)); }
-    const p = res && res.result;
-    if (!p || !p.text || !p.text.trim()) {
-      throw new Error(/docs\.google\.com\/(document|presentation)/i.test(tab.url || '')
-        ? 'Google Docs draws its text in a way extensions can\'t read. Use File → Download → PDF or .txt, then add it with + in the chat page.'
-        : 'This page has no readable text.');
-    }
-    const clean = p.text.replace(/\n{3,}/g, '\n\n').trim();
-    return { ...p, text: clean.slice(0, MAX_PAGE_CHARS), cut: clean.length > MAX_PAGE_CHARS };
-  }
-
   // ---------- asking ----------
-  async function api(path, body) {
-    const r = await fetch(apiBase + path, { method: 'POST', headers: { Authorization: 'Bearer ' + ownerKey, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    const d = await r.json().catch(() => ({}));
-    if (r.status === 401) { await session.remove(['key', 'at']); show('locked'); throw new Error('Session ended. Unlock again.'); }
-    if (!r.ok) throw new Error((d.error && d.error.message) || `Request failed (HTTP ${r.status}).`);
-    return d;
-  }
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   // Tiny, safe formatter: escape first, then bold / code / bullets / headings / paragraphs.
   function format(text) {
@@ -460,49 +381,7 @@
     }
     return html + (inList ? '</ul>' : '');
   }
-  async function ask(raw) {
-    const { skill, question: q } = pickSkill(raw.trim());
-    let question = q;
-    if (!question) return status('Type a question or tap a button.', 'err');
-    if (question.length > 500) return status('Questions can be up to 500 characters.', 'err');
-    $('#ask').disabled = true; $('#answer').hidden = true;
-    try {
-      // Page text is untrusted: don't mix it with personal memory (and the server never learns from it).
-      const body = { question, ...(think ? { model: 'plus' } : {}), ...(web ? { web: true } : {}), ...(skill ? { skill: { name: skill.name, instructions: skill.instructions } } : {}) };
-      let page = null;
-      if ($('#use-page').checked) {
-        status('Reading the page…');
-        page = await readPage();
-        body.attachments = [{ name: `${page.selection ? 'Highlighted text from' : 'Web page'}: ${page.title || page.url || 'this page'}`.slice(0, 100), text: `${page.url ? `URL: ${page.url}\n\n` : ''}${page.text}` }];
-        body.use_memory = false;
-      }
-      if ($('#save-chat').checked) {
-        const c = await api('/v1/chats', {});
-        body.chat_id = c.id;
-      }
-      $('#edit-result').hidden = true;
-      status((think ? 'Thinking with Qwen + Llama + Gemma (up to a minute)' : 'Thinking') + (skill ? ` with "${skill.name}"` : '') + '…');
-      const r = await api('/v1/ask', body);
-      const who = r.model === 'plus' ? 'Open Source+' : r.model || (r.mode === 'docs' ? 'your docs' : '');
-      $('#answer').innerHTML = format(r.answer || r.message || 'No answer.') +
-        `<div class="meta">${esc([who && `Answered by ${who}`, r.skill && `skill: ${r.skill}`, page && `read ${page.selection ? 'your highlighted text' : 'this page'}${page.cut ? ' (first 15,000 characters)' : ''}`].filter(Boolean).join(' · '))}` +
-        webLinks(r) +
-        (r.chat_id ? ` · <a href="${CHAT_PAGE}?chat=${encodeURIComponent(r.chat_id)}" target="_blank" rel="noopener">Continue in chat</a>` : '') + '</div>';
-      $('#answer').hidden = false; status('');
-      await session.set({ at: Date.now() });
-    } catch (e) { status(e.message, 'err'); } finally { $('#ask').disabled = false; }
-  }
   $('#ask').addEventListener('click', () => go($('#question').value));
   $('#question').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); go($('#question').value); } });
-  $('#web').addEventListener('click', () => { web = !web; $('#web').setAttribute('aria-pressed', String(web)); });
-  // Links to the web pages a web search used (https only, escaped).
-  function webLinks(r) {
-    const hits = (r.live_data || []).filter((d) => d.tool === 'web_search' && d.data && Array.isArray(d.data.results)).flatMap((d) => d.data.results).slice(0, 5);
-    if (!hits.length) return '';
-    return '<div class="meta">Searched the web: ' + hits.filter((h) => /^https:\/\//.test(h.url))
-      .map((h) => `<a href="${esc(h.url)}" target="_blank" rel="noopener noreferrer">${esc((h.title || h.url).slice(0, 60))}</a>`).join(' · ') + '</div>';
-  }
-  $('#think').addEventListener('click', () => { think = !think; $('#think').setAttribute('aria-pressed', String(think)); });
-
   start().catch((e) => status(e.message, 'err'));
 })();
