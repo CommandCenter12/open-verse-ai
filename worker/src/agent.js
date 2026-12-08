@@ -86,7 +86,8 @@ export const AGENT_PROMPT = [
   '- their money, P&L, positions, the trading bot, the Command Center, the experiment or the investor votes: get_portfolio_status.',
   '- news, recent events, facts that may have changed: web_search. A share price: get_stock_quote. Any arithmetic: calculate.',
   '- they ask to change, edit, fix, highlight, restyle, hide or add something on the page or Google Doc they are looking at: edit_page with their instruction. Don\'t answer with the edited text instead of making the edit.',
-  '- other Google Docs: search_docs, read_doc, create_doc, edit_doc (edit_doc is for a doc found by id, or for adding text you wrote).',
+  '- the Google Doc open in the current tab ("this doc", "the doc", "my doc", "write on the doc"): work on it directly. Never search_docs for it. Use read_current_tab if you need its text, then edit_page for rewrites, fixes and formatting, or edit_doc with doc_id empty (append/prepend/replace) to add text you wrote.',
+  '- other Google Docs, only when they name a different doc: search_docs, read_doc, create_doc, edit_doc (edit_doc is for a doc found by id, or for adding text you wrote).',
   '- when they tell you something lasting about themselves, their goals, projects or preferences ("remember that…", "I prefer…", "my goal is…"): save_memory, then confirm in one line.',
   'Chain tools when a task needs several steps (for example read_current_tab, then web_search, then create_doc with a summary). Call tools only through function calls (never write a tool call like [edit_page(request=…)] as text in your answer), one step at a time, and stop as soon as you have what you need.',
   'When you are done, write the final answer in plain text; short bullets and **bold** are fine. Give money with its sign, currency and % (e.g. +$412.50, +1.2%). Never invent numbers: if a tool failed or returned nothing, say so in one plain sentence using the tool\'s message (e.g. no portfolio data yet), and say what would fix it. When you used web results, name the sites and include their https links.',
@@ -145,8 +146,23 @@ export function profileBlock(profile) {
   if (!profile) return '';
   return ['', "PROFILE (written by the user about themselves; follow their preferences):", '<profile>', fenceResult(profile), '</profile>'].join('\n');
 }
+const GDOC_RE = /^https:\/\/docs\.google\.com\/document\/(?:u\/\d+\/)?d\/([a-zA-Z0-9_-]{20,})/;
+export const openDocId = (tab) => { const m = tab && typeof tab.url === 'string' && tab.url.match(GDOC_RE); return m ? m[1] : null; };
 function contextBlock(tab, now = new Date()) {
-  return `\nNow: ${now.toISOString()} (UTC).` + (tab && (tab.title || tab.url) ? ` The user's current tab: "${fenceResult(tab.title)}" ${fenceResult(tab.url)} (call read_current_tab to see its text).` : '');
+  const docId = openDocId(tab);
+  return `\nNow: ${now.toISOString()} (UTC).` + (tab && (tab.title || tab.url) ? ` The user's current tab: "${fenceResult(tab.title)}" ${fenceResult(tab.url)} (call read_current_tab to see its text).` : '') +
+    (docId ? `\nThe current tab IS a Google Doc (doc_id ${docId}). When the user says "this doc", "the doc", "my doc" or asks to write on, edit, fix or add to a doc without naming another one, act on this doc directly: read_current_tab, then edit_page, or edit_doc with doc_id "${docId}". Do not call search_docs for it.` : '');
+}
+// "Edit this doc" while a Google Doc is open: a search_docs call is the model looking for the doc it
+// is already on. Swap it for reading the open doc, unless the user asked to find a different one.
+const OTHER_DOC_RE = /\b(find|search|look\s+up|another|other|different|called|named|titled|new\s+doc|create)\b/i;
+export function preferOpenDoc(calls, { tab, messages, steps, offered }) {
+  if (!openDocId(tab) || !calls.some((c) => c.name === 'search_docs')) return calls;
+  if (OTHER_DOC_RE.test(messages[messages.length - 1].content)) return calls;
+  const out = calls.filter((c) => c.name !== 'search_docs');
+  const haveRead = steps.some((s) => s.name === 'read_current_tab') || out.some((c) => c.name === 'read_current_tab');
+  if (!haveRead && offered.includes('read_current_tab')) out.unshift({ name: 'read_current_tab', args: {} });
+  return out;
 }
 const sameCall = (a, b) => a.name === b.name && JSON.stringify(a.args) === JSON.stringify(b.args);
 
@@ -184,6 +200,7 @@ export async function agentStep(env, input, deps = {}) {
     // instead of returning tool_calls. Treat that text as the calls it describes, never as the answer.
     const textCalls = calls.length ? null : textToolCalls(textOf(out, { keepLatex: true }), offeredNames);
     if (textCalls && canCall) calls = textCalls;
+    calls = preferOpenDoc(calls, { tab, messages, steps, offered: offeredNames });
     calls = calls.filter((c) => !steps.some((s) => sameCall(s, c))); // a repeated call means it's looping
     if (!calls.length) {
       let answer = textCalls ? '' : textOf(out).slice(0, MAX_ANSWER_CHARS);

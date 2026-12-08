@@ -27,8 +27,18 @@ test('edit_doc(request=…) stays edit_doc only when it has real text; unknown t
   assert.deepEqual(textToolCalls('[run_shell(cmd="rm -rf /")]', ALL), []);
 });
 
+test('prose before or after a call, and trailing commas, still become calls', () => {
+  assert.deepEqual(textToolCalls('First, I\'ll search for the Doc: [search_docs(query="why dogs are the best"),]', ALL), [{ name: 'search_docs', args: { query: 'why dogs are the best' } }]);
+  assert.deepEqual(textToolCalls('[read_current_tab, edit_page(request="x"),]', ALL), [{ name: 'read_current_tab', args: {} }, { name: 'edit_page', args: { request: 'x' } }]);
+  assert.deepEqual(textToolCalls('Sure. [read_current_tab, edit_doc(request="Add a dogs section")] Done soon.', ALL), [{ name: 'read_current_tab', args: {} }, { name: 'edit_page', args: { request: 'Add a dogs section' } }]);
+  assert.deepEqual(textToolCalls('Let me look: read_current_tab()', ALL), [{ name: 'read_current_tab', args: {} }]);
+  // In prose, only tools actually offered count.
+  assert.equal(textToolCalls('Try [run_shell(cmd="ls")] first.', ALL), null);
+  assert.equal(textToolCalls('First: [search_docs(query="x")]', ['read_current_tab']), null);
+});
+
 test('ordinary answers are not mistaken for tool calls', () => {
-  for (const t of ['Dogs are the best because they are loyal.', 'Hello', '[Yes]', 'Use read_current_tab() to read it, then edit.', '[1, 2, 3]', '{"price": 12}', 'web_search is a tool I have.', '']) {
+  for (const t of ['Dogs are the best because they are loyal.', 'Hello', '[Yes]', '[1, 2, 3]', '{"price": 12}', 'web_search is a tool I have.', '']) {
     assert.equal(textToolCalls(t, ALL), null, t);
   }
 });
@@ -56,4 +66,26 @@ test('/v1/agent runs tool calls that Llama printed as text instead of showing th
   assert.equal(r2.done, true);
   assert.match(r2.answer, /dogs are the best/);
   assert.doesNotMatch(r2.answer, /edit_doc\(/);
+});
+
+test('"edit this doc" on an open Google Doc works on that doc, not search_docs', async () => {
+  const DB = d1();
+  const calls = [];
+  const replies = [text('First, I\'ll search for the Doc: [search_docs(query="why dogs are the best"),]')];
+  const AI = { run: async (model, input) => { calls.push({ model, input }); return replies[calls.length - 1] ?? text('done'); } };
+  const env = { DB, AI, IP_SALT: 't', REPO_URL: 'x', ALLOWED_ORIGINS: '' };
+  const k = generateKey();
+  DB.raw.prepare('INSERT INTO api_keys (key_hash, prefix, created_at, scope, label) VALUES (?, ?, ?, ?, ?)').run(await sha256Hex(k), k.slice(0, 12), new Date().toISOString(), 'owner', null);
+  const docUrl = 'https://docs.google.com/document/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789/edit';
+  const post = async (body) => (await worker.fetch(new Request('http://api.test/v1/agent', { method: 'POST', headers: { Authorization: `Bearer ${k}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }), env, { waitUntil: () => {} })).json();
+  const r = await post({ messages: [{ role: 'user', content: 'edit this doc: add why dogs are the best' }], client_tools: CLIENT_TOOL_NAMES, model: 'llama4', tab: { title: 'Dogs - Google Docs', url: docUrl } });
+  assert.equal(r.done, false);
+  assert.deepEqual(r.calls.map((c) => c.name), ['read_current_tab']);
+  const sys = calls[0].input.messages[0].content;
+  assert.match(sys, /current tab IS a Google Doc \(doc_id 1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789\)/);
+  assert.match(sys, /Never search_docs for it/);
+  // Asking for a different doc by name still searches.
+  replies.push(text('[search_docs(query="biology notes")]'));
+  const r2 = await post({ messages: [{ role: 'user', content: 'find my doc called biology notes' }], client_tools: CLIENT_TOOL_NAMES, model: 'llama4', tab: { title: 'Dogs', url: docUrl } });
+  assert.deepEqual(r2.calls.map((c) => c.name), ['search_docs']);
 });

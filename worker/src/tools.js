@@ -281,8 +281,8 @@ export function parseToolCalls(out, allowed = ASK_TOOLS) {
 // syntax (after trimming fences and python tags), so ordinary answers that mention a function or
 // use brackets are left alone. Returns null when the text isn't a tool call.
 const IDENT = /[A-Za-z_][A-Za-z0-9_]*/y;
-function pyCallList(src) {
-  let i = 0;
+function pyCallList(src, { start = 0, partial = false } = {}) {
+  let i = start;
   const ws = () => { while (i < src.length && /\s/.test(src[i])) i++; };
   const value = () => {
     ws();
@@ -354,13 +354,33 @@ function pyCallList(src) {
     }
     calls.push({ name: id[0], args });
     ws();
-    if (src[i] === ',' || src[i] === ';') { i++; continue; }
+    if (src[i] === ',' || src[i] === ';') {
+      i++; ws();
+      if (src[i] === ']' || i >= src.length) break; // trailing comma: [a(x=1),]
+      continue;
+    }
     break;
   }
   ws();
   if (bracketed) { if (src[i] !== ']') throw new Error('expected ]'); i++; ws(); }
+  if (partial) return { calls, end: i };
   if (i !== src.length) throw new Error('trailing text');
   return calls;
+}
+// Tool calls with prose around them: "First, I'll search for the Doc: [search_docs(query="…"),]".
+// Looser than a whole-reply call, so every name must be a tool actually offered, and the call must
+// be a bracketed list, a python-tag block, or name(…) with parentheses.
+function proseCalls(t, allowed) {
+  const names = allowed.map((n) => n.replace(/[^A-Za-z0-9_]/g, '')).filter(Boolean);
+  if (!names.length) return null;
+  const re = new RegExp(`\\[\\s*(?:${names.join('|')})\\s*(?:\\(|,|\\])|\\b(?:${names.join('|')})\\s*\\(`, 'g');
+  for (const m of t.matchAll(re)) {
+    try {
+      const { calls } = pyCallList(t, { start: m.index, partial: true });
+      if (calls.length && calls.every((c) => allowed.includes(c.name) || (c.name === 'edit_doc' && allowed.includes('edit_page')))) return calls;
+    } catch { /* not a call here; keep looking */ }
+  }
+  return null;
 }
 function jsonCalls(src) {
   let v;
@@ -391,6 +411,7 @@ export function textToolCalls(text, allowed) {
     // A bare word like "Hello" or "[Yes]" is an answer, not a call: every name must be a known tool.
     if (calls && !calls.every((c) => KNOWN_TOOL_NAME.test(c.name))) calls = null;
   }
+  if (!calls || !calls.length) calls = proseCalls(t, allowed);
   if (!calls || !calls.length) return null;
   const fixed = calls.map((c) => normalizeCall(c, allowed)).filter(Boolean);
   // It was clearly tool syntax: return [] (not null) if none were usable, so it isn't shown as an answer.
