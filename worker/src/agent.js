@@ -86,7 +86,8 @@ export const AGENT_PROMPT = [
   '- their money, P&L, positions, the trading bot, the Command Center, the experiment or the investor votes: get_portfolio_status.',
   '- news, recent events, facts that may have changed: web_search. A share price: get_stock_quote. Any arithmetic: calculate.',
   '- they ask to change, edit, fix, highlight, restyle, hide or add something on the page or Google Doc they are looking at: edit_page with their instruction. Don\'t answer with the edited text instead of making the edit.',
-  '- the Google Doc open in the current tab ("this doc", "the doc", "my doc", "write on the doc"): work on it directly. Never search_docs for it. Use read_current_tab if you need its text, then edit_page for rewrites, fixes and formatting, or edit_doc with doc_id empty (append/prepend/replace) to add text you wrote.',
+  '- the Google Doc open in the current tab ("this doc", "the doc", "my doc", "write on the doc"): work on it directly. Never search_docs for it. To WRITE new content into it (an essay, a section, notes), call edit_doc with mode "append" (or "replace_all" if they want the doc rewritten) and the full text you wrote. Use edit_page only to change what is already there (fix grammar, rewrite a part, highlight, restyle). If edit_page fails on a Doc, use edit_doc instead.',
+  '- Text you put in edit_doc or create_doc is Markdown and becomes real Google Docs formatting: "# " title, "## " section headings, **bold**, *italic*, "- " bullets, "1. " numbered lists. Write well-structured documents: a # title, ## headings for sections, short paragraphs, and lists where they help. Never write the markdown symbols as decoration.',
   '- other Google Docs, only when they name a different doc: search_docs, read_doc, create_doc, edit_doc (edit_doc is for a doc found by id, or for adding text you wrote).',
   '- when they tell you something lasting about themselves, their goals, projects or preferences ("remember that…", "I prefer…", "my goal is…"): save_memory, then confirm in one line.',
   'Chain tools when a task needs several steps (for example read_current_tab, then web_search, then create_doc with a summary). Call tools only through function calls (never write a tool call like [edit_page(request=…)] as text in your answer), one step at a time, and stop as soon as you have what you need.',
@@ -206,7 +207,7 @@ export async function agentStep(env, input, deps = {}) {
         out = await runModel(env, m, {
           messages: [{ role: 'system', content: system }, ...messages],
           ...(canCall ? { tools: offered } : {}),
-          max_tokens: 2048,
+          max_tokens: 4096, // Qwen thinks first; 2048 sometimes left no room for the reply
           temperature: 0.2,
         });
         modelUsed = m; break;
@@ -228,7 +229,7 @@ export async function agentStep(env, input, deps = {}) {
         if (canCall && !nudged) { nudged = true; if (chain[0] !== MODELS.qwen.id) chain = [MODELS.qwen.id, ...chain.filter((m) => m !== MODELS.qwen.id)]; continue; }
         answer = NOT_DONE;
       }
-      if (!answer) answer = "I couldn't finish that. Try asking again, or more specifically.";
+      if (!answer) answer = summarizeSteps(steps) || "I couldn't finish that. Try asking again, or more specifically.";
       return { done: true, answer, steps: serverSteps, model: modelName(modelUsed), sources: webSources(steps) };
     }
     const client = calls.filter((c) => CLIENT_TOOL_NAMES.includes(c.name)).slice(0, 3);
@@ -245,6 +246,22 @@ export async function agentStep(env, input, deps = {}) {
     }
   }
   return { done: true, answer: "I ran out of steps before finishing. Ask me to continue, or narrow the question.", steps: serverSteps, model: modelName(modelUsed), sources: webSources(steps) };
+}
+
+// When the model goes quiet at the end, say what actually happened this turn instead of a vague failure.
+export function summarizeSteps(steps) {
+  const writes = steps.filter((s) => WRITE_TOOLS.includes(s.name));
+  const last = writes[writes.length - 1];
+  if (!last) {
+    const failed = steps.filter((s) => s.result && s.result.error);
+    return failed.length ? `That didn't work: ${String(failed[failed.length - 1].result.error).slice(0, 300)}` : '';
+  }
+  const r = last.result || {};
+  if (r.error) return `I couldn't make the change: ${String(r.error).slice(0, 300)}`;
+  if (last.name === 'create_doc') return `Done: I created "${clip(r.title || 'the doc', 120)}"${r.url ? ` (${r.url})` : ''}.`;
+  if (last.name === 'save_memory') return `Saved to memory: ${clip(r.text || last.args.text, 200)}`;
+  if (last.name === 'edit_page') return `Done: ${clip(r.summary || 'I edited the page.', 400)}`;
+  return `Done: I ${last.args.mode === 'replace_all' ? 'rewrote' : last.args.mode === 'prepend' ? 'added to the start of' : last.args.mode === 'replace_text' ? 'replaced text in' : 'added to'} ${r.title ? `"${clip(r.title, 120)}"` : 'the doc'}.`;
 }
 
 function modelName(id) {

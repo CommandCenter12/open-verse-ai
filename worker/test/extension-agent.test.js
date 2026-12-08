@@ -48,3 +48,30 @@ test('edit_page on a Google Doc asks before overwrites, or after outside text', 
   assert.ok(A.confirmDocPlan([{ type: 'insert', text: 'x' }], [{ name: 'web_search' }]));
   assert.equal(A.confirmDocPlan([], [{ name: 'web_search' }]), null);
 });
+
+test('markdown in edit_doc text becomes real Google Docs headings, bold and lists', () => {
+  const md = '# Why Dogs Win\n\nDogs are **loyal** and *fun*.\n\n## Reasons\n- They love you\n- They protect you\n\n1. Walks\n2. Tricks';
+  const reqs = A.editRequests({ text: '\n', end: 2 }, { mode: 'append', text: md });
+  const ins = reqs[0].insertText;
+  assert.equal(ins.location.index, 1);
+  assert.equal(ins.text, 'Why Dogs Win\n\nDogs are loyal and fun.\n\nReasons\nThey love you\nThey protect you\n\nWalks\nTricks', 'no # or ** left, no blank first line');
+  const at = (t) => 1 + ins.text.indexOf(t);
+  const heads = reqs.filter((r) => r.updateParagraphStyle && r.updateParagraphStyle.paragraphStyle.namedStyleType.startsWith('HEADING'));
+  assert.deepEqual(heads.map((r) => [r.updateParagraphStyle.range.startIndex, r.updateParagraphStyle.paragraphStyle.namedStyleType]), [[at('Why Dogs Win'), 'HEADING_1'], [at('Reasons'), 'HEADING_2']]);
+  const bold = reqs.find((r) => r.updateTextStyle && r.updateTextStyle.textStyle.bold === true);
+  assert.deepEqual(bold.updateTextStyle.range, { startIndex: at('loyal'), endIndex: at('loyal') + 5 });
+  const ital = reqs.find((r) => r.updateTextStyle && r.updateTextStyle.textStyle.italic === true && !r.updateTextStyle.textStyle.bold);
+  assert.equal(ital.updateTextStyle.range.startIndex, at('fun'));
+  const lists = reqs.filter((r) => r.createParagraphBullets).map((r) => [r.createParagraphBullets.range.startIndex, r.createParagraphBullets.bulletPreset]);
+  assert.deepEqual(lists, [[at('Walks'), 'NUMBERED_DECIMAL_ALPHA_ROMAN'], [at('They love you'), 'BULLET_DISC_CIRCLE_SQUARE']]);
+  // Lists come last so the text style ranges above stay valid.
+  assert.ok(reqs.findIndex((r) => r.createParagraphBullets) > reqs.findLastIndex((r) => r.updateTextStyle));
+});
+
+test('plain text is still inserted as-is; replace_text drops markdown symbols', () => {
+  assert.deepEqual(A.editRequests({ text: 'Hi\n', end: 4 }, { mode: 'append', text: 'Just a note.' }), [{ insertText: { location: { index: 3 }, text: '\nJust a note.' } }]);
+  assert.equal(A.editRequests({ text: 'old words\n', end: 11 }, { mode: 'replace_text', find: 'old', text: '**new**' })[0].replaceAllText.replaceText, 'new');
+  assert.equal(A.parseMarkdown('Price is 5 * 3 = 15').length, 1);
+  assert.equal(A.parseMarkdown('Price is 5 * 3 = 15')[0].text, 'Price is 5 * 3 = 15');
+  assert.equal(A.parseMarkdown('snake_case_name here')[0].spans.length, 0);
+});

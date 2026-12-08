@@ -145,3 +145,26 @@ test('the open doc id reaches the prompt from the tab URL, or from read_current_
   await s.post({ messages: msgs, client_tools: CLIENT_TOOL_NAMES, steps: [{ name: 'read_current_tab', args: {}, result: { kind: 'google_doc', doc_id: DOC, title: 'Dogs', text: 'hi' } }] });
   assert.match(s.calls[0].input.messages[0].content, new RegExp(`current tab IS a Google Doc \\(doc_id ${DOC}\\)`));
 });
+
+test('a quiet model after real tool steps reports what happened, not "couldn\'t finish"', async () => {
+  const { summarizeSteps } = await import('../src/agent.js');
+  assert.match(summarizeSteps([{ name: 'edit_doc', args: { mode: 'append', text: 'x' }, result: { edited: true, title: 'Dogs' } }]), /Done: I added to "Dogs"/);
+  assert.match(summarizeSteps([{ name: 'edit_page', args: { request: 'x' }, result: { error: 'This page has no readable text.' } }]), /couldn't make the change: This page has no readable text/);
+  assert.equal(summarizeSteps([{ name: 'read_current_tab', args: {}, result: { text: 'hi' } }]), '');
+  const s = await ownerSetup([text(''), text(''), text(''), text('')]);
+  const r = await s.post({ messages: msgs, client_tools: CLIENT_TOOL_NAMES, tab: docTab, steps: [{ name: 'edit_doc', args: { mode: 'append', text: 'x' }, result: { edited: true, title: 'Dogs' } }] });
+  assert.match(r.answer, /Done: I added to "Dogs"/);
+  assert.equal(s.calls[0].input.max_tokens, 4096);
+  const sys = s.calls[0].input.messages[0].content;
+  assert.match(sys, /becomes real Google Docs formatting/);
+  assert.match(sys, /call edit_doc with mode "append"/);
+});
+
+test('a turned-on skill shapes the writing in docs too', async () => {
+  const s = await ownerSetup([text('ok')]);
+  await s.post({ messages: msgs, client_tools: CLIENT_TOOL_NAMES, skill: { name: 'Pirate', instructions: 'Write like a pirate, with numbered lists.' } });
+  const sys = s.calls[0].input.messages[0].content;
+  assert.match(sys, /It sets HOW you write/);
+  assert.match(sys, /any text you put into a document/);
+  assert.match(sys, /Write like a pirate/);
+});

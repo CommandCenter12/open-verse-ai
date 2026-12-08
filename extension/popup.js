@@ -19,7 +19,7 @@
   const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
   const store = chrome.storage.local, session = chrome.storage.session;
   const status = (t, kind = '') => { $('#status').textContent = t; $('#status').className = 'status ' + kind; };
-  let apiBase = DEFAULT_API, ownerKey = null, skills = [], activeSkill = null, editingSkill = null, tabNow = null;
+  let apiBase = DEFAULT_API, ownerKey = null, skills = [], editingSkill = null, tabNow = null;
   const MAX_SKILLS = 30;
   const send = (msg) => new Promise((resolve, reject) => chrome.runtime.sendMessage(msg, (r) => {
     if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
@@ -239,7 +239,6 @@
         if (remote.length || !skills.length) { skills = remote; await store.set({ skills }); } else await pushSkills();
       }
     } catch { /* offline: use the local copy */ }
-    if (activeSkill && !skills.some((k) => k.id === activeSkill)) activeSkill = null;
     renderSkills();
   }
   async function saveSkills() { await store.set({ skills }); renderSkills(); await pushSkills(); renderSkills(); }
@@ -248,8 +247,9 @@
     $('#skill-chips').replaceChildren(...skills.map((k) => {
       const b = document.createElement('button');
       b.className = 'chip skill'; b.textContent = k.name; b.title = k.instructions.slice(0, 200);
-      b.setAttribute('aria-pressed', String(k.id === activeSkill));
-      b.addEventListener('click', () => { activeSkill = activeSkill === k.id ? null : k.id; renderSkills(); });
+      // Same as the chat page: a turned-on skill shapes every answer and every doc edit until you turn it off.
+      b.setAttribute('aria-pressed', String(k.enabled !== false)); b.title = (k.enabled !== false ? 'On: ' : 'Off: ') + k.instructions.slice(0, 200);
+      b.addEventListener('click', async () => { k.enabled = k.enabled === false; await saveSkills(); });
       return b;
     }));
     $('#skill-list').replaceChildren(...skills.map((k) => {
@@ -272,7 +272,16 @@
       const k = skills.find((x) => slug(x.name) === slug(m[1])) || skills.find((x) => slug(x.name).startsWith(slug(m[1])));
       if (k) return { skill: k, question: m[2].trim() };
     }
-    return { skill: skills.find((x) => x.id === activeSkill) || null, question };
+    return { skill: combineSkills(skills.filter((x) => x.enabled !== false)), question };
+  }
+  // Several turned-on skills go to the API as one (it takes one "skill"), within its 4,000-character limit.
+  function combineSkills(on) {
+    if (!on.length) return null;
+    if (on.length === 1) return { name: on[0].name, instructions: on[0].instructions };
+    const name = on.map((k) => k.name).join(' + ').slice(0, 60);
+    let instructions = on.map((k) => `[${k.name}]\n${k.instructions.trim()}`).join('\n\n');
+    if (instructions.length > 4000) instructions = instructions.slice(0, 3990) + '…';
+    return { name, instructions };
   }
   const resetSkillForm = () => { editingSkill = null; $('#skill-name').value = $('#skill-text').value = ''; $('#skill-save').textContent = 'Save skill'; $('#skill-cancel').hidden = true; };
   $('#skill-save').addEventListener('click', async () => {
