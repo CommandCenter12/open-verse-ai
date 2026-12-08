@@ -225,10 +225,10 @@
   setInterval(tick, 15000);
   const hint = (msg, kind = '') => { const h = $('#ova-hint'); if (h) { h.textContent = msg; h.className = 'ova-hint ' + kind; } };
   const shake = () => { const c = $('.ova-card'); if (c) { c.classList.remove('ova-shake'); void c.offsetWidth; c.classList.add('ova-shake'); } };
-  // Passcode: at least 8 characters (owner's choice, 2026-12). An all-digit 8-character PIN can be
-  // guessed offline in hours if the encrypted vault is ever copied; mixing letters, digits and
-  // symbols, or using a longer phrase, makes that much slower.
-  const MIN_NEW = 8, MIN_OLD = 8, MAX_LEN = 64;
+  // Passcode: at least 5 characters (owner's choice, 2026-12-08). A short passcode can be guessed
+  // offline if the encrypted vault is ever copied off this device; a longer one, mixing letters,
+  // digits and symbols, is much slower to crack. The wrong-try lockout only covers this screen.
+  const MIN_NEW = 5, MIN_OLD = 5, MAX_LEN = 64;
   const digits = (el) => el.addEventListener('input', () => { if (el.value.length > MAX_LEN) el.value = el.value.slice(0, MAX_LEN); });
 
   function render() {
@@ -290,7 +290,7 @@
       <p class="ova-sub" style="margin:0">Paste your owner key once. It is encrypted with your PIN and stored only in this browser, never on the website.</p>
       <label class="ova-label" for="ova-key">Owner key</label>
       <input id="ova-key" class="ova-input text" type="password" autocomplete="off" spellcheck="false" placeholder="ova_…">
-      <label class="ova-label" for="ova-pin1">Choose a passcode (at least 8 characters)</label>
+      <label class="ova-label" for="ova-pin1">Choose a passcode (at least 5 characters)</label>
       <input id="ova-pin1" class="ova-input text" type="password" autocomplete="new-password" maxlength="64">
       <label class="ova-label" for="ova-pin2">Repeat passcode</label>
       <input id="ova-pin2" class="ova-input text" type="password" autocomplete="new-password" maxlength="64">
