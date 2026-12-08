@@ -271,6 +271,151 @@ export function parseToolCalls(out, allowed = ASK_TOOLS) {
     .slice(0, 6);
 }
 
+// Some models (Llama 4 Scout above all) sometimes write their tool calls as plain text instead of
+// returning structured tool_calls, e.g.
+//   [read_current_tab, edit_doc(request="Write about why dogs are the best")]
+//   <|python_start|>edit_page(request="…")<|python_end|>
+//   {"name": "web_search", "parameters": {"query": "…"}}
+//   <function=web_search>{"query": "…"}</function>
+// textToolCalls() turns such a reply into real calls. It only fires when the WHOLE reply is tool
+// syntax (after trimming fences and python tags), so ordinary answers that mention a function or
+// use brackets are left alone. Returns null when the text isn't a tool call.
+const IDENT = /[A-Za-z_][A-Za-z0-9_]*/y;
+function pyCallList(src) {
+  let i = 0;
+  const ws = () => { while (i < src.length && /\s/.test(src[i])) i++; };
+  const value = () => {
+    ws();
+    const c = src[i];
+    if (c === '"' || c === "'") {
+      const triple = src.startsWith(c.repeat(3), i);
+      const q = triple ? c.repeat(3) : c;
+      i += q.length;
+      let out = '';
+      while (i < src.length && !src.startsWith(q, i)) {
+        if (src[i] === '\\' && i + 1 < src.length) {
+          const n = src[i + 1];
+          out += n === 'n' ? '\n' : n === 't' ? '\t' : n;
+          i += 2;
+        } else out += src[i++];
+      }
+      if (i >= src.length) throw new Error('unterminated string');
+      i += q.length;
+      return out;
+    }
+    if (c === '{' || c === '[') {
+      // JSON-ish object/array literal: find its end by bracket depth, outside strings.
+      const start = i; let depth = 0; let str = null;
+      for (; i < src.length; i++) {
+        const ch = src[i];
+        if (str) { if (ch === '\\') i++; else if (ch === str) str = null; continue; }
+        if (ch === '"' || ch === "'") str = ch;
+        else if (ch === '{' || ch === '[') depth++;
+        else if (ch === '}' || ch === ']') { depth--; if (!depth) { i++; break; } }
+      }
+      const raw = src.slice(start, i);
+      try { return JSON.parse(raw); } catch { return JSON.parse(raw.replace(/'/g, '"').replace(/\bTrue\b/g, 'true').replace(/\bFalse\b/g, 'false').replace(/\bNone\b/g, 'null')); }
+    }
+    const m = /-?\d+(?:\.\d+)?|true|false|True|False|None|null/y; m.lastIndex = i;
+    const r = m.exec(src);
+    if (!r) throw new Error('bad value');
+    i = m.lastIndex;
+    const t = r[0];
+    return t === 'true' || t === 'True' ? true : t === 'false' || t === 'False' ? false : t === 'None' || t === 'null' ? null : Number(t);
+  };
+  const calls = [];
+  ws();
+  const bracketed = src[i] === '[';
+  if (bracketed) i++;
+  for (;;) {
+    ws();
+    IDENT.lastIndex = i;
+    const id = IDENT.exec(src);
+    if (!id) throw new Error('expected a tool name');
+    i = IDENT.lastIndex;
+    const args = {};
+    ws();
+    if (src[i] === '(') {
+      i++; ws();
+      let positional = 0;
+      while (src[i] !== ')') {
+        IDENT.lastIndex = i;
+        const k = IDENT.exec(src);
+        let key;
+        if (k && /^\s*[=:]/.test(src.slice(IDENT.lastIndex, IDENT.lastIndex + 3))) {
+          key = k[0]; i = IDENT.lastIndex; ws(); i++; // skip = or :
+        } else key = `_${positional++}`;
+        args[key] = value();
+        ws();
+        if (src[i] === ',') { i++; ws(); continue; }
+        if (src[i] !== ')') throw new Error('expected )');
+      }
+      i++;
+    }
+    calls.push({ name: id[0], args });
+    ws();
+    if (src[i] === ',' || src[i] === ';') { i++; continue; }
+    break;
+  }
+  ws();
+  if (bracketed) { if (src[i] !== ']') throw new Error('expected ]'); i++; ws(); }
+  if (i !== src.length) throw new Error('trailing text');
+  return calls;
+}
+function jsonCalls(src) {
+  let v;
+  try { v = JSON.parse(src); } catch { return null; }
+  const list = Array.isArray(v) ? v : [v];
+  if (!list.length || !list.every((c) => c && typeof c === 'object' && typeof (c.name || c.function?.name) === 'string')) return null;
+  return list.map((c) => {
+    const fn = c.function && typeof c.function === 'object' ? c.function : c;
+    let args = fn.parameters ?? fn.arguments ?? fn.args ?? {};
+    if (typeof args === 'string') { try { args = JSON.parse(args); } catch { args = {}; } }
+    return { name: fn.name, args: args && typeof args === 'object' ? args : {} };
+  });
+}
+export function textToolCalls(text, allowed) {
+  let t = String(text || '').replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+  if (!t || t.length > 20000) return null;
+  t = t.replace(/^```[a-z]*\s*\n?([\s\S]*?)\n?```$/i, '$1').trim();
+  t = t.replace(/<\|python_start\|>|<\|python_end\|>|<\|eom\|>|<\|eot_id\|>|<\|eot\|>|<\|python_tag\|>/g, '').trim();
+  t = t.replace(/^<tool_call>\s*([\s\S]*?)\s*<\/tool_call>$/i, '$1').trim();
+  let calls = null;
+  const fnTags = [...t.matchAll(/<function=([A-Za-z_][\w]*)>\s*([\s\S]*?)\s*<\/function>/g)];
+  if (fnTags.length && !t.replace(/<function=[A-Za-z_][\w]*>[\s\S]*?<\/function>/g, '').trim()) {
+    calls = fnTags.map((m) => { let a = {}; try { a = JSON.parse(m[2] || '{}'); } catch { /* bad args */ } return { name: m[1], args: a && typeof a === 'object' ? a : {} }; });
+  } else if (t[0] === '{' || (t[0] === '[' && /^\[\s*\{/.test(t))) {
+    calls = jsonCalls(t);
+  } else if (/^\[?\s*[A-Za-z_]\w*\s*(?:\(|,|\]|$)/.test(t)) {
+    try { calls = pyCallList(t); } catch { calls = null; }
+    // A bare word like "Hello" or "[Yes]" is an answer, not a call: every name must be a known tool.
+    if (calls && !calls.every((c) => KNOWN_TOOL_NAME.test(c.name))) calls = null;
+  }
+  if (!calls || !calls.length) return null;
+  const fixed = calls.map((c) => normalizeCall(c, allowed)).filter(Boolean);
+  // It was clearly tool syntax: return [] (not null) if none were usable, so it isn't shown as an answer.
+  return fixed.filter((c) => allowed.includes(c.name)).slice(0, 6);
+}
+// Tool names look like snake_case identifiers; plain words ("Yes", "Done") are not calls.
+const KNOWN_TOOL_NAME = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/;
+// Repair the common slips: positional args, and edit_doc called with a free-text "request"
+// (the edit_page signature) instead of mode + text.
+const FIRST_ARG = { web_search: 'query', get_weather: 'location', get_stock_quote: 'symbol', calculate: 'expression', edit_page: 'request', search_docs: 'query', read_doc: 'doc_id', save_memory: 'text' };
+function normalizeCall(c, allowed) {
+  const args = { ...c.args };
+  if ('_0' in args) {
+    if (FIRST_ARG[c.name] && !(FIRST_ARG[c.name] in args)) args[FIRST_ARG[c.name]] = args._0;
+    for (const k of Object.keys(args)) if (/^_\d+$/.test(k)) delete args[k];
+  }
+  if (c.name === 'edit_doc' && !args.text && (args.request || args.instruction) && allowed.includes('edit_page')) {
+    return { name: 'edit_page', args: { request: String(args.request || args.instruction) } };
+  }
+  if (c.name === 'edit_page' && !args.request && (args.instruction || args.text)) {
+    return { name: 'edit_page', args: { request: String(args.instruction || args.text) } };
+  }
+  return { name: c.name, args };
+}
+
 export async function runTool(call, where, env = {}) {
   try {
     if (call.name === 'web_search') return await webSearch(call.args.query ?? call.args.q, env);
