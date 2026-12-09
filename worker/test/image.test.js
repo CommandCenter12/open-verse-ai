@@ -3,15 +3,15 @@ import assert from 'node:assert/strict';
 import { d1 } from './helpers/d1.mjs';
 import worker from '../src/index.js';
 import { generateKey, sha256Hex } from '../src/keys.js';
-import { validateImage, generateImage, imageProvider, FLUX_MODEL } from '../src/image.js';
+import { validateImage, generateImage, imageProvider, FLUX_MODEL, validateOpenAiImage, openAiImageResponse } from '../src/image.js';
 
 const fakeAI = { run: async (model, input) => ({ image: 'Zmx1eA==', model, input }) };
 
 function setup(envExtra = {}) {
   const DB = d1();
   const env = { DB, IP_SALT: 't', REPO_URL: 'x', ALLOWED_ORIGINS: '', AI: fakeAI, ...envExtra };
-  const call = async (key, body) => {
-    const res = await worker.fetch(new Request('http://api.test/v1/image', {
+  const call = async (key, body, path = '/v1/image') => {
+    const res = await worker.fetch(new Request('http://api.test' + path, {
       method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     }), env, { waitUntil: () => {} });
     return { status: res.status, body: await res.json() };
@@ -63,11 +63,9 @@ test('falls back to the older Nano Banana model on 404, and hides upstream error
     (e) => e.code === 'image_upstream_error' && !String(e.message).includes('secret detail'));
 });
 
-test('route: owner gets an image, public keys are refused, daily limit applies', async () => {
+test('route: owner gets an image, daily limit applies', async () => {
   const s = setup({ IMAGES_PER_DAY: '2' });
   const owner = await key(s.DB, 'owner');
-  const pub = await key(s.DB, 'public');
-  assert.equal((await s.call(pub.k, { prompt: 'a cell' })).status, 403);
   const r = await s.call(owner.k, { prompt: 'a cell' });
   assert.equal(r.status, 200);
   assert.equal(r.body.provider, 'workers-ai');
@@ -76,4 +74,53 @@ test('route: owner gets an image, public keys are refused, daily limit applies',
   assert.equal((await s.call(owner.k, { prompt: 'a cell' })).status, 429);
   const nb = await s.call(owner.k, { prompt: 'a cell', provider: 'nano-banana' });
   assert.ok([429, 503].includes(nb.status));
+});
+
+test('route: public keys get FLUX with their own per-key and global image caps', async () => {
+  const s = setup({ IMAGES_PUBLIC_PER_DAY: '2', IMAGES_PUBLIC_GLOBAL_PER_DAY: '3', GEMINI_API_KEY: 'k' });
+  const a = await key(s.DB, 'public');
+  const b = await key(s.DB, 'public');
+  // Even with a Gemini key set, public keys never reach the paid model.
+  const r = await s.call(a.k, { prompt: 'a cell' });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.provider, 'workers-ai');
+  assert.equal((await s.call(a.k, { prompt: 'a cell', provider: 'nano-banana' })).status, 403);
+  assert.equal((await s.call(a.k, { prompt: 'a cell' })).status, 200);
+  const over = await s.call(a.k, { prompt: 'a cell' });
+  assert.equal(over.status, 429);
+  assert.equal(over.body.error.code, 'image_limit');
+  assert.equal((await s.call(b.k, { prompt: 'a cell' })).status, 200);
+  const pool = await s.call(b.k, { prompt: 'a cell' });
+  assert.equal(pool.status, 429);
+  assert.equal(pool.body.error.code, 'service_image_limit');
+});
+
+test('route: invalid prompts are refused before any quota is spent', async () => {
+  const s = setup({ IMAGES_PUBLIC_PER_DAY: '1' });
+  const a = await key(s.DB, 'public');
+  assert.equal((await s.call(a.k, { prompt: 'x' })).status, 400);
+  assert.equal((await s.call(a.k, { prompt: 'a cell' })).status, 200);
+});
+
+test('OpenAI-compatible request mapping', () => {
+  assert.deepEqual(validateOpenAiImage({ prompt: 'a cat', model: 'dall-e-3', size: '1792x1024' }),
+    { prompt: 'a cat', aspect: '16:9', provider: 'auto', format: 'b64_json' });
+  assert.equal(validateOpenAiImage({ prompt: 'a cat', model: 'flux' }).provider, 'workers-ai');
+  assert.equal(validateOpenAiImage({ prompt: 'a cat', model: 'nano-banana' }).provider, 'nano-banana');
+  assert.throws(() => validateOpenAiImage({ prompt: 'a cat', n: 2 }), { code: 'invalid_n' });
+  assert.throws(() => validateOpenAiImage({ prompt: 'a cat', size: '999x1' }), { code: 'invalid_size' });
+  assert.throws(() => validateOpenAiImage({ prompt: 'a cat', response_format: 'png' }), { code: 'invalid_response_format' });
+  assert.throws(() => validateOpenAiImage({ prompt: 'a cat', model: 'midjourney' }), { code: 'invalid_model' });
+  const out = { mime: 'image/jpeg', data: 'eA==', model: FLUX_MODEL };
+  assert.deepEqual(openAiImageResponse(out, 'b64_json', 5000), { created: 5, model: FLUX_MODEL, data: [{ b64_json: 'eA==' }] });
+  assert.equal(openAiImageResponse(out, 'url').data[0].url, 'data:image/jpeg;base64,eA==');
+});
+
+test('route: /v1/images/generations answers in OpenAI shape for a public key', async () => {
+  const s = setup();
+  const a = await key(s.DB, 'public');
+  const r = await s.call(a.k, { prompt: 'a red bicycle', model: 'dall-e-3', size: '1024x1024' }, '/v1/images/generations');
+  assert.equal(r.status, 200);
+  assert.equal(r.body.data[0].b64_json, 'Zmx1eA==');
+  assert.equal(typeof r.body.created, 'number');
 });

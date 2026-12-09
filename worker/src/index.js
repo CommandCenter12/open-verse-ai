@@ -12,7 +12,7 @@ import { validatePageEdit, planPageEdit, PAGE_EDIT_BODY_BYTES } from './pageedit
 import { validateAgent, agentStep, AGENT_BODY_BYTES } from './agent.js';
 import { validateSnapshot, saveSnapshot, latestPortfolio, PORTFOLIO_BODY_BYTES } from './portfolio.js';
 import { validateSkills, listSkills, saveSkills, SKILLS_BODY_BYTES } from './skills.js';
-import { validateImage, generateImage, imageProvider, IMAGE_BODY_BYTES } from './image.js';
+import { validateImage, generateImage, imageProvider, IMAGE_BODY_BYTES, reserveImage, imageUsage, providerFor, validateOpenAiImage, openAiImageResponse } from './image.js';
 import { handleChats, chatHistory, saveExchange, folderMemory } from './chats.js';
 import { parseCommand, handleCommand, shouldLearn, saveConversation, pruneLearned, LEARNED_SOURCE } from './learn.js';
 import {
@@ -55,6 +55,7 @@ async function route(request, env, ctx) {
       models: MODEL_ORDER.map((k) => ({ key: k, ...MODELS[k] })),
       combined: { key: PLUS.key, name: PLUS.name, members: PLUS.members, note: PLUS.note },
       nemotron: { ...NEMOTRON, id: nemotronModel(env), available: nemotronConfigured(env) },
+      image: { provider: imageProvider(env), endpoints: ['POST /v1/image', 'POST /v1/images/generations (OpenAI-compatible)'] },
     });
   }
 
@@ -104,7 +105,7 @@ async function route(request, env, ctx) {
       label: row.label,
       created_at: row.created_at,
       last_used_at: row.last_used_at,
-      usage: await usage(env.DB, row, env),
+      usage: { ...(await usage(env.DB, row, env)), images_day: await imageUsage(env.DB, row, env) },
     });
   }
 
@@ -213,17 +214,20 @@ async function route(request, env, ctx) {
   }
 
   // Private portfolio snapshots: the trading bot pushes (owner or priority key), only owner keys read.
-  // Image generation (Nano Banana when GEMINI_API_KEY is set, else Workers AI FLUX). Owner/priority keys only.
-  if (path === '/v1/image') {
+  // Image generation: every key, with image caps of its own (src/image.js imageLimits).
+  // Nano Banana (paid, when GEMINI_API_KEY is set) is for owner/priority keys; public keys get FLUX.
+  if (path === '/v1/image' || path === '/v1/images/generations') {
     if (method !== 'POST') throw new HttpError(405, 'method_not_allowed', 'Use POST.');
     const row = await authenticate(request, env.DB);
-    if (!isPriority(row, env)) throw new HttpError(403, 'priority_only', 'Image generation needs the owner key or a priority key.');
-    const req = validateImage(await readJson(request, IMAGE_BODY_BYTES));
-    const limit = intVar(env.IMAGES_PER_DAY, 60);
-    const n = await hit(env.DB, `img:${row.key_hash}:${windows().day}`, 2 * 86400);
-    if (n > limit) throw new HttpError(429, 'image_limit', `At most ${limit} images a day.`);
+    const body = await readJson(request, IMAGE_BODY_BYTES);
+    const openai = path === '/v1/images/generations';
+    const req = openai ? validateOpenAiImage(body) : validateImage(body);
+    req.provider = providerFor(row, env, req.provider);
+    const rl = await enforceAsk(env.DB, row.key_hash, env);
+    await reserveImage(env.DB, row, env);
     ctx.waitUntil(touchKey(env.DB, row.id));
-    return json(await generateImage(env, req), 200);
+    const out = await generateImage(env, req);
+    return json(openai ? openAiImageResponse(out, req.format) : out, 200, rl);
   }
 
   if (path === '/v1/portfolio') {

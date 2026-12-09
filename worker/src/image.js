@@ -1,7 +1,8 @@
-// Image generation (owner and priority keys only).
-// Uses Google's Nano Banana (Gemini image models) when GEMINI_API_KEY is set,
-// otherwise falls back to the free Workers AI FLUX.1 schnell model.
+// Image generation for every API key (with its own daily caps, see imageLimits).
+// Uses Google's Nano Banana (Gemini image models) when GEMINI_API_KEY is set (owner and
+// priority keys only, since it is paid), otherwise the free Workers AI FLUX.1 schnell model.
 import { HttpError } from './http.js';
+import { hit, undo, intVar, windows, isPriority } from './ratelimit.js';
 
 export const IMAGE_BODY_BYTES = 8 * 1024;
 export const NANO_BANANA_DEFAULT = 'gemini-3.1-flash-image'; // "Nano Banana 2"
@@ -82,4 +83,82 @@ export async function generateImage(env, { prompt, aspect, provider }, fetchImpl
     return flux(env, prompt);
   }
   throw new HttpError(503, 'image_not_configured', 'No image model is configured.');
+}
+
+// Images cost far more than text answers, so they have their own caps:
+// priority keys (owner, trading bot) IMAGES_PER_DAY each; public keys IMAGES_PUBLIC_PER_DAY each
+// and IMAGES_PUBLIC_GLOBAL_PER_DAY across all public keys, so free keys can't drain the allowance.
+export function imageLimits(row, env) {
+  return isPriority(row, env)
+    ? { pool: 'prio', perKey: intVar(env.IMAGES_PER_DAY, 60), global: null }
+    : { pool: 'all', perKey: intVar(env.IMAGES_PUBLIC_PER_DAY, 5), global: intVar(env.IMAGES_PUBLIC_GLOBAL_PER_DAY, 100) };
+}
+
+// Counts one image against the caller's caps; rejected calls are rolled back.
+export async function reserveImage(db, row, env) {
+  const { pool, perKey, global } = imageLimits(row, env);
+  const w = windows();
+  const kBucket = `img:${row.key_hash}:${w.day}`;
+  const retry = { 'Retry-After': String(w.secsToNextDay) };
+  if ((await hit(db, kBucket, 2 * 86400)) > perKey) {
+    await undo(db, kBucket);
+    throw new HttpError(429, 'image_limit', `At most ${perKey} images a day for this key. Resets at 00:00 UTC.`, retry);
+  }
+  if (global) {
+    const gBucket = `img:${pool}:${w.day}`;
+    if ((await hit(db, gBucket, 2 * 86400)) > global) {
+      await undo(db, gBucket);
+      await undo(db, kBucket);
+      throw new HttpError(429, 'service_image_limit', "Today's free image allowance for public keys is used up. Resets at 00:00 UTC.", retry);
+    }
+  }
+}
+
+export async function imageUsage(db, row, env) {
+  const { perKey } = imageLimits(row, env);
+  const r = await db.prepare('SELECT count FROM counters WHERE bucket = ?').bind(`img:${row.key_hash}:${windows().day}`).first();
+  return { used: Math.min(perKey, r ? r.count : 0), limit: perKey };
+}
+
+// Public keys never reach the paid provider.
+export function providerFor(row, env, provider) {
+  if (isPriority(row, env)) return provider;
+  if (provider === 'nano-banana') throw new HttpError(403, 'priority_only', 'Nano Banana needs the owner key or a priority key. Public keys use the free model.');
+  return 'workers-ai';
+}
+
+// ---- OpenAI-compatible POST /v1/images/generations ----
+// Accepts { prompt, model?, n?, size?, response_format? } and answers
+// { created, data: [{ b64_json }] } (or { url: "data:…" } with response_format "url"),
+// so OpenAI SDKs work with base_url set to this API.
+const SIZES = {
+  '256x256': '1:1', '512x512': '1:1', '1024x1024': '1:1', auto: '1:1',
+  '1792x1024': '16:9', '1024x1792': '9:16', '1536x1024': '3:2', '1024x1536': '2:3',
+};
+export const OPENAI_IMAGE_MODELS = ['auto', 'flux', 'flux-1-schnell', 'nano-banana', 'dall-e-2', 'dall-e-3', 'gpt-image-1'];
+
+export function validateOpenAiImage(body) {
+  if (!body || typeof body !== 'object') throw new HttpError(400, 'invalid_body', 'Send a JSON object.');
+  if (body.n !== undefined && body.n !== 1) throw new HttpError(400, 'invalid_n', '"n" must be 1.');
+  let aspect = '1:1';
+  if (body.size !== undefined && body.size !== null) {
+    if (!SIZES[body.size]) throw new HttpError(400, 'invalid_size', `"size" must be one of ${Object.keys(SIZES).join(', ')}.`);
+    aspect = SIZES[body.size];
+  }
+  const format = body.response_format ?? 'b64_json';
+  if (!['b64_json', 'url'].includes(format)) throw new HttpError(400, 'invalid_response_format', '"response_format" must be b64_json or url.');
+  let provider = 'auto';
+  if (body.model !== undefined && body.model !== null) {
+    if (!OPENAI_IMAGE_MODELS.includes(body.model)) throw new HttpError(400, 'invalid_model', `"model" must be one of ${OPENAI_IMAGE_MODELS.join(', ')}.`);
+    if (body.model === 'nano-banana') provider = 'nano-banana';
+    else if (body.model.startsWith('flux')) provider = 'workers-ai';
+  }
+  const { prompt } = validateImage({ prompt: body.prompt });
+  return { prompt, aspect, provider, format };
+}
+
+export function openAiImageResponse(out, format, now = Date.now()) {
+  const item = format === 'url' ? { url: `data:${out.mime};base64,${out.data}` } : { b64_json: out.data };
+  if (out.note) item.revised_prompt = out.note;
+  return { created: Math.floor(now / 1000), model: out.model, data: [item] };
 }
