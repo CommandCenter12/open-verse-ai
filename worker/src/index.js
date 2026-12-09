@@ -12,6 +12,7 @@ import { validatePageEdit, planPageEdit, PAGE_EDIT_BODY_BYTES } from './pageedit
 import { validateAgent, agentStep, AGENT_BODY_BYTES } from './agent.js';
 import { validateSnapshot, saveSnapshot, latestPortfolio, PORTFOLIO_BODY_BYTES } from './portfolio.js';
 import { validateSkills, listSkills, saveSkills, SKILLS_BODY_BYTES } from './skills.js';
+import { validateImage, generateImage, imageProvider, IMAGE_BODY_BYTES } from './image.js';
 import { handleChats, chatHistory, saveExchange, folderMemory } from './chats.js';
 import { parseCommand, handleCommand, shouldLearn, saveConversation, pruneLearned, LEARNED_SOURCE } from './learn.js';
 import {
@@ -41,6 +42,7 @@ async function route(request, env, ctx) {
       general: { enabled: aiConfigured(env), model: env.AI_MODEL || DEFAULT_MODEL },
       nemotron: { enabled: nemotronConfigured(env) },
       web_search: { provider: webProvider(env) },
+      image: { provider: imageProvider(env) },
     });
   }
 
@@ -211,6 +213,19 @@ async function route(request, env, ctx) {
   }
 
   // Private portfolio snapshots: the trading bot pushes (owner or priority key), only owner keys read.
+  // Image generation (Nano Banana when GEMINI_API_KEY is set, else Workers AI FLUX). Owner/priority keys only.
+  if (path === '/v1/image') {
+    if (method !== 'POST') throw new HttpError(405, 'method_not_allowed', 'Use POST.');
+    const row = await authenticate(request, env.DB);
+    if (!isPriority(row, env)) throw new HttpError(403, 'priority_only', 'Image generation needs the owner key or a priority key.');
+    const req = validateImage(await readJson(request, IMAGE_BODY_BYTES));
+    const limit = intVar(env.IMAGES_PER_DAY, 60);
+    const n = await hit(env.DB, `img:${row.key_hash}:${windows().day}`, 2 * 86400);
+    if (n > limit) throw new HttpError(429, 'image_limit', `At most ${limit} images a day.`);
+    ctx.waitUntil(touchKey(env.DB, row.id));
+    return json(await generateImage(env, req), 200);
+  }
+
   if (path === '/v1/portfolio') {
     const row = await authenticate(request, env.DB);
     if (method === 'GET') {

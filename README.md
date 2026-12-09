@@ -100,6 +100,9 @@ cd worker && npm test
 | `NVIDIA_MODEL` | `wrangler.toml` | no | Override the NVIDIA model id (default `nvidia/nemotron-3-ultra-550b-a55b`) |
 | `TAVILY_API_KEY` / `BRAVE_API_KEY` | `wrangler secret put` | **yes** | Optional. Live web search for `web_search` (Tavily first, then Brave). Unset = Wikipedia only |
 | `TOOLS_ENABLED` | `wrangler.toml` | no | `"false"` turns off live weather/stock tools (default on) |
+| `GEMINI_API_KEY` | `wrangler secret put` | **yes** | Optional. Turns on Nano Banana image generation (`POST /v1/image`, owner/priority keys). Unset = free Workers AI FLUX.1 schnell |
+| `IMAGE_MODEL` | `wrangler.toml` | no | Override the Nano Banana model (default `gemini-3.1-flash-image`, falls back to `gemini-2.5-flash-image`) |
+| `IMAGES_PER_DAY` | `wrangler.toml` | no | Images per key per day (60) |
 
 ## Personal memory (owner only)
 
