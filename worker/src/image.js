@@ -162,3 +162,16 @@ export function openAiImageResponse(out, format, now = Date.now()) {
   if (out.note) item.revised_prompt = out.note;
   return { created: Math.floor(now / 1000), model: out.model, data: [item] };
 }
+
+// OpenVerse+ ("model": "plus") also makes pictures: a question that asks for an image
+// ("draw a cat", "generate an image of …", "/image …") returns one instead of a text answer.
+const IMAGE_NOUNS = '(?:image|picture|pic|photo|drawing|illustration|painting|sketch|logo|icon|poster|wallpaper|art(?:work)?)';
+const IMAGE_ASK = new RegExp(
+  `^\\s*(?:/(?:image|draw|img)\\s+|(?:please\\s+|can you\\s+|could you\\s+)?(?:draw|paint|sketch)\\b|` +
+  `(?:please\\s+|can you\\s+|could you\\s+)?(?:generate|create|make|design|render|show me)\\s+(?:me\\s+)?(?:an?\\s+|the\\s+)?(?:\\w+\\s+){0,2}${IMAGE_NOUNS}s?\\b)`, 'i');
+export function imagePrompt(question) {
+  const q = String(question || '').trim();
+  if (!IMAGE_ASK.test(q)) return null;
+  const p = q.replace(/^\s*\/(?:image|draw|img)\s+/i, '').trim();
+  return p.length >= 3 ? p.slice(0, 2000) : null;
+}

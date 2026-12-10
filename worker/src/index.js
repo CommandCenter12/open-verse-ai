@@ -12,7 +12,7 @@ import { validatePageEdit, planPageEdit, PAGE_EDIT_BODY_BYTES } from './pageedit
 import { validateAgent, agentStep, AGENT_BODY_BYTES } from './agent.js';
 import { validateSnapshot, saveSnapshot, latestPortfolio, PORTFOLIO_BODY_BYTES } from './portfolio.js';
 import { validateSkills, listSkills, saveSkills, SKILLS_BODY_BYTES } from './skills.js';
-import { validateImage, generateImage, imageProvider, IMAGE_BODY_BYTES, reserveImage, imageUsage, providerFor, validateOpenAiImage, openAiImageResponse } from './image.js';
+import { validateImage, generateImage, imageProvider, IMAGE_BODY_BYTES, reserveImage, imageUsage, providerFor, validateOpenAiImage, openAiImageResponse, imagePrompt } from './image.js';
 import { handleChats, chatHistory, saveExchange, folderMemory } from './chats.js';
 import { parseCommand, handleCommand, shouldLearn, saveConversation, pruneLearned, LEARNED_SOURCE } from './learn.js';
 import {
@@ -125,8 +125,19 @@ async function route(request, env, ctx) {
       if (typeof body.chat_id !== 'string') throw new HttpError(400, 'invalid_chat_id', '"chat_id" must be a string.');
       ({ chat, history } = await chatHistory(env.DB, body.chat_id));
     }
+    // OpenVerse+ ("plus") draws when asked for a picture, with the same image caps as /v1/image.
+    const drawPrompt = model === 'plus' && attachments.length === 0 ? imagePrompt(question) : null;
+    const drawProvider = drawPrompt ? providerFor(row, env, 'auto') : null;
     const rl = await enforceAsk(env.DB, row.key_hash, env);
     ctx.waitUntil(touchKey(env.DB, row.id));
+    if (drawPrompt) {
+      await reserveImage(env.DB, row, env);
+      const img = await generateImage(env, { prompt: drawPrompt, aspect: '1:1', provider: drawProvider });
+      const result = { answered: true, mode: 'image', model: 'plus', answer: `Here is your image of: ${drawPrompt}`, image: img };
+      // The picture itself is not stored with the saved chat (only this text line is).
+      if (chat) { await saveExchange(env.DB, chat, question, result, history.length === 0, []); result.chat_id = chat.id; }
+      return json(result, 200, rl);
+    }
     const learning = row.scope === 'owner' && useMemory && env.MEMORY_LEARN !== 'false';
     const finish = async (result) => {
       if (chat) { await saveExchange(env.DB, chat, question, result, history.length === 0, attachments.map((a) => a.name)); result.chat_id = chat.id; }

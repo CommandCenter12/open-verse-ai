@@ -28,8 +28,8 @@ const MODEL_PARAMS = { [MODELS.gemma.id]: { reasoning_effort: 'low' } };
 // "Open Source+" used to ask three or four models and merge their answers: about 4× the AI usage
 // and much slower. It is kept only as an accepted value for old clients and now means
 // "think harder": one answer from the strongest reasoner (Qwen), no merging.
-export const PLUS = { key: 'plus', name: 'Open Source+', members: ['qwen'],
-  note: 'Now a single answer from the strongest reasoning model (Qwen). Models are no longer combined, so answers come back much faster.' };
+export const PLUS = { key: 'plus', name: 'OpenVerse+', members: ['qwen'],
+  note: 'A single answer from the strongest reasoning model (Qwen), and it draws a picture when you ask for one ("draw …", "generate an image of …", "/image …"). Models are no longer combined, so answers come back much faster.' };
 // One model answers each question. A second model is tried only if the first one errors
 // (never to double-check a good answer), so a normal answer costs one model call.
 const MAX_MODELS_TRIED = 2;

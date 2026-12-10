@@ -124,3 +124,30 @@ test('route: /v1/images/generations answers in OpenAI shape for a public key', a
   assert.equal(r.body.data[0].b64_json, 'Zmx1eA==');
   assert.equal(typeof r.body.created, 'number');
 });
+
+test('OpenVerse+ spots picture requests and leaves other questions alone', async () => {
+  const { imagePrompt } = await import('../src/image.js');
+  assert.equal(imagePrompt('draw a cat on a skateboard'), 'draw a cat on a skateboard');
+  assert.equal(imagePrompt('Generate an image of a volcano erupting'), 'Generate an image of a volcano erupting');
+  assert.equal(imagePrompt('can you make me a cool logo for my team'), 'can you make me a cool logo for my team');
+  assert.equal(imagePrompt('/image a red bicycle'), 'a red bicycle');
+  assert.equal(imagePrompt('What is the capital of France?'), null);
+  assert.equal(imagePrompt('Explain how images form in a mirror'), null);
+  assert.equal(imagePrompt('make a study plan for physics'), null);
+});
+
+test('route: /v1/ask with model plus returns an image for a draw request, text otherwise', async () => {
+  const s = setup({ IMAGES_PUBLIC_PER_DAY: '1' });
+  const a = await key(s.DB, 'public');
+  const r = await s.call(a.k, { question: 'draw a lighthouse at sunset', model: 'plus' }, '/v1/ask');
+  assert.equal(r.status, 200);
+  assert.equal(r.body.mode, 'image');
+  assert.equal(r.body.model, 'plus');
+  assert.equal(r.body.image.provider, 'workers-ai');
+  assert.equal(r.body.image.data, 'Zmx1eA==');
+  // Same daily image cap as /v1/image.
+  assert.equal((await s.call(a.k, { prompt: 'a cell' })).status, 429);
+  // Without "plus", a draw request is a normal question.
+  const t = await s.call(a.k, { question: 'draw a lighthouse at sunset' }, '/v1/ask');
+  assert.notEqual(t.body.mode, 'image');
+});

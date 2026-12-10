@@ -23,7 +23,7 @@
   const MODEL_NAMES = {
     'qwen3.8-27b': 'Qwen 3.8 27B', 'gemma-4-26b-a4b-it': 'Gemma 4 26B', 'llama-4-scout-17b-16e-instruct': 'Llama 4 Scout',
     'llama-3.3-70b-instruct-fp8-fast': 'Llama 3.3 70B', 'mistral-small-3.1-24b-instruct': 'Mistral Small 3.1',
-    'nemotron-3-ultra-550b-a55b': 'Nemotron 3 Ultra', plus: 'Open Source+',
+    'nemotron-3-ultra-550b-a55b': 'Nemotron 3 Ultra', plus: 'OpenVerse+',
   };
   const prettyModel = (m) => MODEL_NAMES[m] || m || '';
 
@@ -474,7 +474,8 @@
       const body = { question: text.slice(0, 500), chat_id: state.activeId, use_memory: $('#use-memory').checked, ...(model !== 'auto' ? { model } : {}),
         ...(files.length ? { attachments: files.map((f) => ({ name: f.name, text: f.text })) } : {}), ...(skill ? { skill } : {}) };
       const r = await api('/v1/ask', { method: 'POST', body });
-      typing.replaceWith(aiMsg(r.answer || r.message || 'No answer.', r));
+      // OpenVerse+ answers a picture request with an image.
+      typing.replaceWith(r.mode === 'image' && r.image ? imageMsg(text, r.image) : aiMsg(r.answer || r.message || 'No answer.', r));
       await loadList();
     } catch (err) {
       typing.replaceWith(el('div', { class: 'msg ai' }, el('div', { class: 'err-text', text: err.message })));

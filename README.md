@@ -142,7 +142,7 @@ Chats live in D1 (`migrations/0005_chats.sql`) and are owner-only. `/v1/ask` wit
 
 ## One model per question (`"model": "auto"`)
 
-`auto` routes each question to a single model instead of checking it with several: Qwen 3.8 for numbers, calculations, trade verdicts and reasoning; Llama 4 Scout (no hidden thinking, fastest) for facts, live weather/prices, attached files and writing (Nemotron takes attached files, writing and coding when `NVIDIA_API_KEY` is set). A second model runs only if the first errors (at most 2, 30 s timeout each). Responses include `route` (`reasoning`, `live data`, `attached files`, `general`). `"model": "plus"` (the old Open Source+ three-model merge) is still accepted and now means Qwen alone. Gemma runs with `reasoning_effort: "low"` (otherwise it spends its whole token budget thinking and returns nothing).
+`auto` routes each question to a single model instead of checking it with several: Qwen 3.8 for numbers, calculations, trade verdicts and reasoning; Llama 4 Scout (no hidden thinking, fastest) for facts, live weather/prices, attached files and writing (Nemotron takes attached files, writing and coding when `NVIDIA_API_KEY` is set). A second model runs only if the first errors (at most 2, 30 s timeout each). Responses include `route` (`reasoning`, `live data`, `attached files`, `general`). `"model": "plus"` (**OpenVerse+**, formerly the Open Source+ three-model merge) means Qwen alone, and it draws when asked ("draw …", "generate an image of …", "/image …"): the response has `mode: "image"` and `image: { provider, model, mime, data }`, using the image caps below. Gemma runs with `reasoning_effort: "low"` (otherwise it spends its whole token budget thinking and returns nothing).
 
 ## Models and exact math
 
