@@ -194,3 +194,7 @@ textarea#input::placeholder { color: var(--faint); }
   .chat-title { display: none; }
   .side-tabs { display: flex; }
 }
+
+/* Generated images (Image button or /image) */
+.gen-img { display: block; max-width: min(100%, 512px); border-radius: 12px; margin: 4px 0 8px; background: var(--raised); }
+.gen-img-actions a { color: inherit; }

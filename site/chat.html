@@ -8,7 +8,7 @@
 <title>Open Verse Ai Chat</title>
 <meta name="description" content="Chat with Open Verse Ai: saved chats, folders, pins, file uploads, model choice and memory.">
 <script>document.documentElement.classList.add('ova-locked')</script>
-<link rel="stylesheet" href="assets/chat.css?v=3">
+<link rel="stylesheet" href="assets/chat.css?v=4">
 <link rel="stylesheet" href="assets/lock.css?v=3">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@highlightjs/cdn-assets@11.9.0/styles/github-dark.min.css" integrity="sha384-wH75j6z1lH97ZOpMOInqhgKzFkAInZPPSPlZpYKYTOqsaizPvhQZmAtLcPKXpLyH" crossorigin="anonymous">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" integrity="sha384-nB0miv6/jRmo5UMMR1wu3Gz6NLsoTkbqJghGIsx//Rlm+ZU03BU6SQNC66uf4l5+" crossorigin="anonymous">
@@ -73,6 +73,7 @@
       <label class="model-pick" title="Model">
         <select id="model" aria-label="Model">
           <option value="auto">Open Verse Ai</option>
+          <option value="plus">OpenVerse+ (reasoning + images)</option>
           <option value="nemotron">Nemotron 3 Ultra (NVIDIA)</option>
           <option value="qwen">Qwen 3.8 27B</option>
           <option value="gemma">Gemma 4 26B</option>
@@ -100,6 +101,10 @@
           <button type="button" class="pill-btn think" id="think" aria-pressed="false" title="Think: Qwen + Llama + Gemma work together (slower)">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4a3 3 0 0 0-3 3v.2A3 3 0 0 0 4 10v1a3 3 0 0 0 1.4 2.5A3 3 0 0 0 8 18h1V4Z"/><path d="M15 4a3 3 0 0 1 3 3v.2A3 3 0 0 1 20 10v1a3 3 0 0 1-1.4 2.5A3 3 0 0 1 16 18h-1V4Z"/></svg>
             <span>Think</span>
+          </button>
+          <button type="button" class="pill-btn think" id="image-mode" aria-pressed="false" title="Create an image from your message (or start a message with /image)">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/></svg>
+            <span>Image</span>
           </button>
           <button type="button" class="pill-btn" id="mic" title="Dictate" aria-label="Dictate" hidden>
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
@@ -132,7 +137,7 @@
 <script src="https://cdn.jsdelivr.net/npm/@highlightjs/cdn-assets@11.9.0/highlight.min.js" integrity="sha384-F/bZzf7p3Joyp5psL90p/p89AZJsndkSoGwRpXcZhleCWhd8SnRuoYo4d0yirjJp" crossorigin="anonymous"></script>
 <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" integrity="sha384-7zkQWkzuo3B5mTepMUcHkMB5jZaolc2xDwL6VFqjFALcbeS9Ggm/Yr2r3Dy4lfFg" crossorigin="anonymous"></script>
 <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" integrity="sha384-43gviWU0YVjaDtb/GhzOouOXtZMP/7XUzwPTstBeZFe/+rCMvRwr4yROQP43s0Xk" crossorigin="anonymous"></script>
-<script src="assets/chat.js?v=4"></script>
+<script src="assets/chat.js?v=6"></script>
 <script src="assets/lock.js?v=3"></script>
 </body>
 </html>

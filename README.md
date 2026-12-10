@@ -100,9 +100,11 @@ cd worker && npm test
 | `NVIDIA_MODEL` | `wrangler.toml` | no | Override the NVIDIA model id (default `nvidia/nemotron-3-ultra-550b-a55b`) |
 | `TAVILY_API_KEY` / `BRAVE_API_KEY` | `wrangler secret put` | **yes** | Optional. Live web search for `web_search` (Tavily first, then Brave). Unset = Wikipedia only |
 | `TOOLS_ENABLED` | `wrangler.toml` | no | `"false"` turns off live weather/stock tools (default on) |
-| `GEMINI_API_KEY` | `wrangler secret put` | **yes** | Optional. Turns on Nano Banana image generation (`POST /v1/image`, owner/priority keys). Unset = free Workers AI FLUX.1 schnell |
+| `GEMINI_API_KEY` | `wrangler secret put` | **yes** | Optional. Turns on Nano Banana image generation for owner/priority keys (`POST /v1/image`, `POST /v1/images/generations`). Unset = free Workers AI FLUX.1 schnell. Public keys always use FLUX |
 | `IMAGE_MODEL` | `wrangler.toml` | no | Override the Nano Banana model (default `gemini-3.1-flash-image`, falls back to `gemini-2.5-flash-image`) |
-| `IMAGES_PER_DAY` | `wrangler.toml` | no | Images per key per day (60) |
+| `IMAGES_PER_DAY` | `wrangler.toml` | no | Images per owner/priority key per day (60) |
+| `IMAGES_PUBLIC_PER_DAY` | `wrangler.toml` | no | Images per public key per day (5) |
+| `IMAGES_PUBLIC_GLOBAL_PER_DAY` | `wrangler.toml` | no | Images across all public keys per day (100) |
 
 ## Personal memory (owner only)
 
@@ -140,7 +142,7 @@ Chats live in D1 (`migrations/0005_chats.sql`) and are owner-only. `/v1/ask` wit
 
 ## One model per question (`"model": "auto"`)
 
-`auto` routes each question to a single model instead of checking it with several: Qwen 3.8 for numbers, calculations, trade verdicts and reasoning; Llama 4 Scout (no hidden thinking, fastest) for facts, live weather/prices, attached files and writing (Nemotron takes attached files, writing and coding when `NVIDIA_API_KEY` is set). A second model runs only if the first errors (at most 2, 30 s timeout each). Responses include `route` (`reasoning`, `live data`, `attached files`, `general`). `"model": "plus"` (the old Open Source+ three-model merge) is still accepted and now means Qwen alone. Gemma runs with `reasoning_effort: "low"` (otherwise it spends its whole token budget thinking and returns nothing).
+`auto` routes each question to a single model instead of checking it with several: Qwen 3.8 for numbers, calculations, trade verdicts and reasoning; Llama 4 Scout (no hidden thinking, fastest) for facts, live weather/prices, attached files and writing (Nemotron takes attached files, writing and coding when `NVIDIA_API_KEY` is set). A second model runs only if the first errors (at most 2, 30 s timeout each). Responses include `route` (`reasoning`, `live data`, `attached files`, `general`). `"model": "plus"` (**OpenVerse+**, formerly the Open Source+ three-model merge) means Qwen alone, and it draws when asked ("draw …", "generate an image of …", "/image …"): the response has `mode: "image"` and `image: { provider, model, mime, data }`, using the image caps below. Gemma runs with `reasoning_effort: "low"` (otherwise it spends its whole token budget thinking and returns nothing).
 
 ## Models and exact math
 

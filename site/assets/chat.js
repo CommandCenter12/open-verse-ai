@@ -23,12 +23,12 @@
   const MODEL_NAMES = {
     'qwen3.8-27b': 'Qwen 3.8 27B', 'gemma-4-26b-a4b-it': 'Gemma 4 26B', 'llama-4-scout-17b-16e-instruct': 'Llama 4 Scout',
     'llama-3.3-70b-instruct-fp8-fast': 'Llama 3.3 70B', 'mistral-small-3.1-24b-instruct': 'Mistral Small 3.1',
-    'nemotron-3-ultra-550b-a55b': 'Nemotron 3 Ultra', plus: 'Open Source+',
+    'nemotron-3-ultra-550b-a55b': 'Nemotron 3 Ultra', plus: 'OpenVerse+',
   };
   const prettyModel = (m) => MODEL_NAMES[m] || m || '';
 
   const VIEWS = { chats: 'Chats', search: 'Search', library: 'Library', skills: 'Skills' };
-  const state = { folders: [], chats: [], activeId: null, pendingFolder: null, busy: false, closed: new Set(lsGet(LS.closedFolders, [])), query: '', files: [], think: false,
+  const state = { folders: [], chats: [], activeId: null, pendingFolder: null, busy: false, closed: new Set(lsGet(LS.closedFolders, [])), query: '', files: [], think: false, image: false,
     view: VIEWS[lsGet(LS.view, 'chats')] ? lsGet(LS.view, 'chats') : 'chats', skills: lsGet(LS.skills, []), skillsSynced: false, skillsNote: '', editing: null };
   const MAX_SKILLS = 30, MAX_SKILL_NAME = 60, MAX_SKILL_CHARS = 4000;
   const app = $('#app');
@@ -390,6 +390,36 @@
     const body = el('div', { class: 'body' }, content, row, meta.disclaimer ? el('div', { class: 'disclaimer', text: meta.disclaimer }) : null);
     return el('div', { class: 'msg ai' }, body);
   }
+  // A generated image shown inline, with a download link. Only known image types become a data: URL.
+  function imageMsg(prompt, r) {
+    const mime = /^image\/(png|jpeg|webp)$/.test(r.mime) ? r.mime : 'image/png';
+    const src = `data:${mime};base64,${String(r.data || '').replace(/[^A-Za-z0-9+/=]/g, '')}`;
+    const ext = mime.split('/')[1].replace('jpeg', 'jpg');
+    const row = el('div', { class: 'meta-row gen-img-actions' },
+      el('span', { class: 'badge', text: r.provider === 'nano-banana' ? 'Nano Banana' : 'FLUX.1 schnell' }),
+      el('a', { class: 'link-btn', href: src, download: `open-verse-image.${ext}`, text: 'Download' }),
+      el('span', { class: 'badge', title: 'Images are not stored on the server', text: 'Not saved to this chat' }));
+    const body = el('div', { class: 'body' }, el('img', { class: 'gen-img', src, alt: prompt }), row,
+      r.note ? el('div', { class: 'disclaimer', text: r.note }) : null);
+    return el('div', { class: 'msg ai' }, body);
+  }
+  async function sendImage(prompt) {
+    if (state.busy) return;
+    if (prompt.length < 3) { alert('Describe the image in at least 3 characters.'); return; }
+    state.busy = true; $('#send').disabled = true;
+    setEmpty(false);
+    thread.append(userMsg('🎨 ' + prompt));
+    const typing = el('div', { class: 'msg ai' }, el('div', { class: 'typing', 'aria-label': 'Drawing' }, el('i'), el('i'), el('i')));
+    thread.append(typing); scrollDown();
+    try {
+      const r = await api('/v1/image', { method: 'POST', body: { prompt } });
+      typing.replaceWith(imageMsg(prompt, r));
+    } catch (err) {
+      typing.replaceWith(el('div', { class: 'msg ai' }, el('div', { class: 'err-text', text: err.message })));
+    } finally {
+      state.busy = false; $('#send').disabled = false; scrollDown();
+    }
+  }
   const scrollDown = () => { thread.scrollTop = thread.scrollHeight; };
 
   // ---------- chat flow ----------
@@ -444,7 +474,8 @@
       const body = { question: text.slice(0, 500), chat_id: state.activeId, use_memory: $('#use-memory').checked, ...(model !== 'auto' ? { model } : {}),
         ...(files.length ? { attachments: files.map((f) => ({ name: f.name, text: f.text })) } : {}), ...(skill ? { skill } : {}) };
       const r = await api('/v1/ask', { method: 'POST', body });
-      typing.replaceWith(aiMsg(r.answer || r.message || 'No answer.', r));
+      // OpenVerse+ answers a picture request with an image.
+      typing.replaceWith(r.mode === 'image' && r.image ? imageMsg(text, r.image) : aiMsg(r.answer || r.message || 'No answer.', r));
       await loadList();
     } catch (err) {
       typing.replaceWith(el('div', { class: 'msg ai' }, el('div', { class: 'err-text', text: err.message })));
@@ -467,6 +498,15 @@
     if (!text && state.files.length) text = 'Summarize the attached file' + (state.files.length > 1 ? 's.' : '.');
     if (!text) return;
     if (state.files.some((f) => f.loading)) { alert('Still reading your file. Try again in a moment.'); return; }
+    // Image button on, or "/image …" / "/draw …": make a picture instead of an answer.
+    const cmd = /^\/(?:image|draw|img)\s+([\s\S]+)$/i.exec(text);
+    if (state.image || cmd) {
+      const prompt = (cmd ? cmd[1] : text).trim();
+      if (prompt.length > 2000) { alert('Image prompts can be up to 2,000 characters.'); return; }
+      input.value = ''; autosize();
+      sendImage(prompt);
+      return;
+    }
     if (text.length > 500) { alert('Questions can be up to 500 characters.'); return; }
     input.value = ''; autosize();
     send(text);
@@ -517,6 +557,7 @@
     const mem = $('#use-memory').checked;
     openMenu(e.currentTarget, [
       mItem('📎  Add photos & files…', () => $('#file').click()),
+      mItem(`${state.image ? '✓' : '  '}  Create an image`, () => $('#image-mode').click()),
       el('hr'),
       mItem(`${mem ? '✓' : '  '}  Use past chats as memory`, () => { $('#use-memory').checked = !mem; lsSet(LS.memory, !mem); }),
     ]);
@@ -576,6 +617,12 @@
   }
 
   // ---------- Think, mic, suggestions ----------
+  $('#image-mode').addEventListener('click', () => {
+    state.image = !state.image;
+    $('#image-mode').setAttribute('aria-pressed', String(state.image));
+    input.placeholder = state.image ? 'Describe an image to create' : 'Ask Open Verse Ai';
+    input.focus();
+  });
   $('#think').addEventListener('click', () => {
     state.think = !state.think;
     $('#think').setAttribute('aria-pressed', String(state.think));

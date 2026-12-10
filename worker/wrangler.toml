@@ -23,6 +23,10 @@ GENERAL_PLUS_COST = "4"          # "plus" runs 3 models + a combine step, so it 
 # Set with: npx wrangler secret put PRIORITY_KEY_HASHES   (comma-separated hex hashes)
 GENERAL_PRIORITY_PER_DAY = "400"         # per priority key, per UTC day
 GENERAL_PRIORITY_GLOBAL_PER_DAY = "2000" # all priority keys combined
+# Images (/v1/image and the OpenAI-compatible /v1/images/generations) have their own caps.
+IMAGES_PER_DAY = "60"                # per owner/priority key, per UTC day
+IMAGES_PUBLIC_PER_DAY = "5"          # per public key, per UTC day (always the free FLUX model)
+IMAGES_PUBLIC_GLOBAL_PER_DAY = "100" # all public keys combined
 # Server-side passkey sign-in (/v1/passkeys/*). Off: the site now uses the local
 # lock screen (site/assets/lock.js) instead. To re-enable, list the page origins here.
 PASSKEY_ORIGINS = ""
