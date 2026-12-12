@@ -227,8 +227,9 @@ const sameCall = (a, b) => a.name === b.name && JSON.stringify(a.args) === JSON.
 // "took too long" and loses the turn. Model calls share this budget; a slow first model gets cut off
 // early so the backup still has time.
 const REQUEST_BUDGET_MS = 70000;
-const FIRST_TRY_TIMEOUT_MS = 20000;  // a model with a backup behind it
+const FIRST_TRY_TIMEOUT_MS = 15000;  // a model with a backup behind it: a slow one is dropped quickly
 const MODEL_TIMEOUT_MS = 30000;      // the last model in the chain
+const FAST_MAX_TOKENS = 2048;        // browser-action turns (page tools on offer), except for Qwen
 const MIN_CALL_MS = 8000;            // don't start a model call with less time than this left
 const PAGE_TOOLS = ['list_controls', 'page_action', 'read_current_tab'];
 
@@ -268,7 +269,9 @@ export async function agentStep(env, input, deps = {}) {
         out = await runModel(env, m, {
           messages: [{ role: 'system', content: system }, ...messages],
           ...(canCall ? { tools: offered } : {}),
-          max_tokens: 4096, // Qwen thinks first; 2048 sometimes left no room for the reply
+          // Qwen thinks first; 2048 sometimes left no room for its reply. A page-action turn with another
+          // model only needs a short tool call, and fewer tokens come back faster.
+          max_tokens: fast && m !== MODELS.qwen.id ? FAST_MAX_TOKENS : 4096,
           temperature: 0.2,
         }, Math.max(MIN_CALL_MS, Math.min(m === chain[chain.length - 1] ? MODEL_TIMEOUT_MS : FIRST_TRY_TIMEOUT_MS, left)));
         modelUsed = m; break;

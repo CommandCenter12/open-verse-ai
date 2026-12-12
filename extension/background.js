@@ -422,6 +422,13 @@ async function runAgent({ messages, windowId, tabId, model, skill }, post, confi
   const tabInfo = tab && !BLOCKED.test(tab.url || '') ? { title: tab.title || '', url: tab.url || '' } : undefined;
   let tools = await clientTools();
   const ctx = { windowId, tabId: Number(tabId) || null, steps, confirm, skill, edited: null, controlsFor: null, acted: false, navigated: false };
+  try { return await agentLoop(); }
+  finally {
+    // The agent cursor stays visible for the whole run; fade it out now that the turn is over.
+    const id = (ctx.controlsFor && ctx.controlsFor.tabId) || ctx.tabId;
+    if (ctx.acted && id) chrome.scripting.executeScript({ target: { tabId: id }, func: OVAPage.hideCursor }).catch(() => {});
+  }
+  async function agentLoop() {
   for (let i = 0; i < MAX_AGENT_REQUESTS; i++) {
     const body = () => ({ messages, steps, client_tools: tools, profile, ...(tabInfo ? { tab: tabInfo } : {}), ...(model ? { model } : {}), ...(skill ? { skill } : {}) });
     let r;
@@ -449,6 +456,7 @@ async function runAgent({ messages, windowId, tabId, model, skill }, post, confi
     }
   }
   return { answer: 'That took too many steps. Try a narrower request.', sources: [], steps: steps.map((s) => s.name) };
+  }
 }
 
 // The side panel talks to the agent over a port, so the loop can ask for confirmation clicks.

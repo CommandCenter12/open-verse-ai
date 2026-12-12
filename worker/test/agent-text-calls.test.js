@@ -113,11 +113,14 @@ test('auto agent turns with page tools try fast Gemma first; without them Qwen g
   s = await ownerSetup([() => { throw new Error('boom'); }, { tool_calls: [{ name: 'list_controls', arguments: {} }] }]);
   r = await s.post({ messages: msgs, client_tools: CLIENT_TOOL_NAMES, tab: docTab });
   assert.deepEqual(s.calls.map((c) => c.model), ['@cf/google/gemma-4-26b-a4b-it', '@cf/qwen/qwen3.8-27b']);
+  // Browser turns ask the fast model for fewer tokens; Qwen keeps room to think.
+  assert.deepEqual(s.calls.map((c) => c.input.max_tokens), [2048, 4096]);
   assert.deepEqual(r.calls.map((c) => c.name), ['list_controls']);
   // No page tools on offer (an older extension, or docs-only): Qwen, which calls tools natively, first.
   s = await ownerSetup([{ tool_calls: [{ name: 'read_doc', arguments: { doc_id: DOC } }] }]);
   await s.post({ messages: msgs, client_tools: ['read_doc', 'edit_doc'], tab: docTab });
   assert.equal(s.calls[0].model, '@cf/qwen/qwen3.8-27b');
+  assert.equal(s.calls[0].input.max_tokens, 4096);
 });
 
 test('a bare edit_doc(...) line followed by a fake "edit has been made" runs the edit', async () => {
@@ -163,7 +166,7 @@ test('a quiet model after real tool steps reports what happened, not "couldn\'t 
   const s = await ownerSetup([text(''), text(''), text(''), text('')]);
   const r = await s.post({ messages: msgs, client_tools: CLIENT_TOOL_NAMES, tab: docTab, steps: [{ name: 'edit_doc', args: { mode: 'append', text: 'x' }, result: { edited: true, title: 'Dogs' } }] });
   assert.match(r.answer, /Done: I added to "Dogs"/);
-  assert.equal(s.calls[0].input.max_tokens, 4096);
+  assert.equal(s.calls[0].input.max_tokens, 2048); // Gemma on a turn with page tools
   const sys = s.calls[0].input.messages[0].content;
   assert.match(sys, /becomes real Google Docs formatting/);
   assert.match(sys, /call edit_doc with mode "append"/);

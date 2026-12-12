@@ -308,23 +308,41 @@
     const norm = (t) => String(t || '').replace(/\s+/g, ' ').trim().toLowerCase();
     const visible = (x) => { const r = x.getBoundingClientRect(); const cs = getComputedStyle(x); return r.width > 1 && r.height > 1 && cs.visibility !== 'hidden' && cs.display !== 'none'; };
     // A visible cursor that glides to each control and pulses when it acts, so you can follow along.
+    // It stays on screen for the whole run (the extension hides it when the turn ends; a 60 s safety
+    // fade covers a run that never finishes) and follows its control while the page or a box scrolls.
     const cursorAt = async (node, pulse = true) => {
       let c = document.getElementById('ov-agent-cursor');
       if (!c) {
         c = document.createElement('div');
         c.id = 'ov-agent-cursor';
         c.setAttribute('data-ova-box', '');
-        c.style.cssText = 'all:initial;position:fixed;left:0;top:0;width:22px;height:22px;margin:-11px 0 0 -11px;border-radius:50%;box-sizing:border-box;' +
-          'background:rgba(47,122,245,.30);border:2px solid #2f7af5;box-shadow:0 0 0 2px #fff,0 2px 8px rgba(0,0,0,.35);z-index:2147483647;pointer-events:none;' +
+        c.style.cssText = 'all:initial;position:fixed;left:0;top:0;width:26px;height:26px;margin:-13px 0 0 -13px;border-radius:50%;box-sizing:border-box;' +
+          'background:radial-gradient(circle,#1a5fd6 0 3.5px,rgba(47,122,245,.28) 4.5px);border:3px solid #1a5fd6;' +
+          'box-shadow:0 0 0 2px #fff,0 0 0 3px rgba(0,0,0,.45),0 3px 10px rgba(0,0,0,.4);z-index:2147483647;pointer-events:none;' +
           'opacity:0;transform:translate(-60px,-60px);transition:transform 160ms ease-out,opacity 250ms ease-out;';
         document.documentElement.appendChild(c);
       }
-      const r = node.getBoundingClientRect();
-      const x = Math.round(r.left + r.width / 2), y = Math.round(r.top + r.height / 2);
+      const place = () => {
+        const t = globalThis.__ovaCursorTarget;
+        if (!t || !t.isConnected) return null;
+        const r = t.getBoundingClientRect();
+        const x = Math.round(Math.min(Math.max(r.left + r.width / 2, 4), window.innerWidth - 4));
+        const y = Math.round(Math.min(Math.max(r.top + r.height / 2, 4), window.innerHeight - 4));
+        c.style.transform = `translate(${x}px,${y}px)`;
+        return { x, y };
+      };
+      if (!globalThis.__ovaCursorFollow) {
+        // Capture phase sees scrolls of the page and of any inner scrolling box.
+        let queued = false;
+        globalThis.__ovaCursorFollow = () => { if (queued) return; queued = true; requestAnimationFrame(() => { queued = false; place(); }); };
+        window.addEventListener('scroll', globalThis.__ovaCursorFollow, { capture: true, passive: true });
+        window.addEventListener('resize', globalThis.__ovaCursorFollow, { passive: true });
+      }
+      globalThis.__ovaCursorTarget = node;
+      const { x, y } = place() || { x: 0, y: 0 };
       c.style.opacity = '1';
-      c.style.transform = `translate(${x}px,${y}px)`;
       clearTimeout(globalThis.__ovaCursorFade);
-      globalThis.__ovaCursorFade = setTimeout(() => { c.style.opacity = '0'; }, 1600);
+      globalThis.__ovaCursorFade = setTimeout(() => { c.style.opacity = '0'; globalThis.__ovaCursorTarget = null; }, 60000);
       await wait(170);
       if (!pulse) return;
       const ring = document.createElement('div');
@@ -343,8 +361,9 @@
       let last = null;
       for (let i = 0; i < 12; i++) { await wait(60); const t = node.getBoundingClientRect().top; if (last !== null && Math.abs(t - last) < 1) break; last = t; }
     };
+    await cursorAt(el, false); // glide there first, then ride along while the control scrolls into view
     await bringIntoView(el);
-    if (a.action !== 'scroll') await cursorAt(el); else await cursorAt(el, false);
+    if (a.action !== 'scroll') await cursorAt(el);
     const setValue = (node, v) => {
       const proto = node instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : node instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
       Object.getOwnPropertyDescriptor(proto, 'value').set.call(node, v);
@@ -507,5 +526,15 @@
     return { ok: true, at_top: box.scrollTop <= 2, at_bottom: box.scrollTop + view >= box.scrollHeight - 4 };
   }
 
-  root.OVAPage = { collectElements, applyActions, undoLast, readGoogleDocText, listControls, controlInfo, doControl, formErrors, scrollPage };
+  // End of a run: fade the agent cursor out. Self-contained, since it runs through executeScript.
+  function hideCursor() {
+    const c = document.getElementById('ov-agent-cursor');
+    clearTimeout(globalThis.__ovaCursorFade);
+    globalThis.__ovaCursorTarget = null;
+    if (!c) return false;
+    globalThis.__ovaCursorFade = setTimeout(() => { c.style.opacity = '0'; }, 600);
+    return true;
+  }
+
+  root.OVAPage = { collectElements, applyActions, undoLast, readGoogleDocText, listControls, controlInfo, doControl, formErrors, scrollPage, hideCursor };
 })(typeof self !== 'undefined' ? self : globalThis);
