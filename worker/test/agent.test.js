@@ -165,3 +165,15 @@ test('agent offers look_at_page and says not to fill in graded schoolwork', asyn
   assert.match(calls[0].input.messages[0].content, /graded schoolwork[^\n]*don't pick or fill in the answers/);
   assert.ok(calls[0].input.tools.find((t) => t.name === 'page_action').parameters.properties.action.enum.includes('choose'));
 });
+
+test('ask_user ends the turn with a question instead of guessing personal details', async () => {
+  const { DB, calls, call } = setup([toolCall('ask_user', { question: 'The form asks for your email. What should I put?' })]);
+  const owner = await key(DB, 'owner');
+  const r = await call(owner, '/v1/agent', ask('fill in this sign-up form', { model: 'qwen' }));
+  assert.equal(r.status, 200);
+  assert.equal(r.body.done, true);
+  assert.equal(r.body.needs_input, true);
+  assert.match(r.body.answer, /your email/);
+  assert.ok(calls[0].input.tools.some((t) => t.name === 'ask_user'));
+  assert.match(calls[0].input.messages[0].content, /Never guess or make up personal details/);
+});

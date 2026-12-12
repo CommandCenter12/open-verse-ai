@@ -30,6 +30,13 @@ export const SERVER_TOOLS = [
     parameters: obj({}),
   },
 ];
+// Ends the turn with a question for the user (the extension also shows a Mac notification). Used when a
+// form needs something only the user knows that isn't in their profile or saved memory.
+export const ASK_USER_TOOL = {
+  name: 'ask_user',
+  description: "Stop and ask the user for something you need and don't know: personal details a form asks for (email, phone, address, name, dates, IDs) that are not in the PROFILE or SAVED MEMORY, a choice only they can make, or anything you can't find. Never guess or make these up. Ask everything you need in one short question.",
+  parameters: { type: 'object', properties: { question: { type: 'string', description: 'e.g. "The form asks for your email and phone number. What should I put?"' } }, required: ['question'] },
+};
 export const CLIENT_TOOLS = [
   {
     name: 'read_current_tab',
@@ -108,7 +115,7 @@ export const AGENT_PROMPT = [
   '- they ask to change, edit, fix, highlight, restyle, hide or add something on the page or Google Doc they are looking at: edit_page with their instruction. Don\'t answer with the edited text instead of making the edit.',
   '- the Google Doc open in the current tab ("this doc", "the doc", "my doc", "write on the doc"): work on it directly. Never search_docs for it. To WRITE new content into it (an essay, a section, notes), call edit_doc with mode "append" (or "replace_all" if they want the doc rewritten) and the full text you wrote. Use edit_page only to change what is already there (fix grammar, rewrite a part, highlight, restyle). If edit_page fails on a Doc, use edit_doc instead.',
   '- Text you put in edit_doc or create_doc is Markdown and becomes real Google Docs formatting: "# " title, "## " section headings, **bold**, *italic*, "- " bullets, "1. " numbered lists. Write well-structured documents: a # title, ## headings for sections, short paragraphs, and lists where they help. Never write the markdown symbols as decoration.',
-  '- they ask you to DO something on the page (open a tab, menu or box, click a button, pick an option, fill in or submit a form): list_controls, then page_action one step at a time. Each control lists its row/column or question context and what it shows now. After a click that changes the page, call list_controls again before the next action. Every page_action result says whether it was verified; if not, try another way (select instead of click, or look_at_page to see what happened) and say so if it still fails. If a result or list_controls shows form errors (a required question left empty, an invalid email, a wrong format, a value not accepted), fix those fields and press Next or Submit again; ask the user for anything only they know (their name, email, answers about themselves). The extension asks the user before submitting or anything that sends, buys, pays, posts or deletes, so just call the action.',
+  '- they ask you to DO something on the page (open a tab, menu or box, click a button, pick an option, fill in or submit a form): list_controls, then page_action one step at a time. Each control lists its row/column or question context and what it shows now. After a click that changes the page, call list_controls again before the next action. Every page_action result says whether it was verified; if not, try another way (select instead of click, or look_at_page to see what happened) and say so if it still fails. If a result or list_controls shows form errors (a required question left empty, an invalid email, a wrong format, a value not accepted), fix those fields and press Next or Submit again; for anything only the user knows (their email, phone, address, name, dates, account details, opinions), use the PROFILE and SAVED MEMORY; if it is not there, call ask_user. Never guess or make up personal details. The extension asks the user before submitting or anything that sends, buys, pays, posts or deletes, so just call the action.',
   '- pictures, diagrams, charts, or a page whose text is unclear: look_at_page with what you need to know.',
   '- graded schoolwork (tests, quizzes, exams, checkpoints, assignments that are marked): don\'t pick or fill in the answers for the user, and don\'t submit them. Help them learn instead: explain the idea, give a hint or a worked example of a similar question, or check their own answer and say why. Ungraded forms, surveys, sign-ups and other everyday pages are fine to fill in.',
   '- other Google Docs, only when they name a different doc: search_docs, read_doc, create_doc, edit_doc (edit_doc is for a doc found by id, or for adding text you wrote).',
@@ -210,7 +217,7 @@ export async function agentStep(env, input, deps = {}) {
   const { messages, clientTools, profile, tab, model, skill } = input;
   const steps = [...input.steps];
   const memory = deps.loadMemory ? await deps.loadMemory(messages[messages.length - 1].content).catch(() => null) : null;
-  const offered = [...SERVER_TOOLS, ...CLIENT_TOOLS.filter((t) => clientTools.includes(t.name))];
+  const offered = [...SERVER_TOOLS, ...CLIENT_TOOLS.filter((t) => clientTools.includes(t.name)), ASK_USER_TOOL];
   const offeredNames = offered.map((t) => t.name);
   // Auto: Qwen first. It returns real (native JSON) tool calls; Llama 4 Scout often writes them as text
   // or claims it made an edit without calling anything. Llama 4 stays as the backup if Qwen errors.
@@ -254,6 +261,11 @@ export async function agentStep(env, input, deps = {}) {
       }
       if (!answer) answer = summarizeSteps(steps) || "I couldn't finish that. Try asking again, or more specifically.";
       return { done: true, answer, steps: serverSteps, model: modelName(modelUsed), sources: webSources(steps) };
+    }
+    const ask = calls.find((c) => c.name === 'ask_user');
+    if (ask) {
+      const q = clip(ask.args && ask.args.question, 1000).trim() || 'I need a bit more information from you to continue. What should I use?';
+      return { done: true, answer: q, needs_input: true, steps: serverSteps, model: modelName(modelUsed), sources: webSources(steps) };
     }
     const client = calls.filter((c) => CLIENT_TOOL_NAMES.includes(c.name)).slice(0, 3);
     const server = calls.filter((c) => SERVER_TOOL_NAMES.includes(c.name)).slice(0, Math.max(0, MAX_STEPS - steps.length - client.length));

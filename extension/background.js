@@ -379,7 +379,8 @@ async function runAgent({ messages, windowId, model, skill }, post, confirm) {
       const failed = steps.filter((s) => s.result && (s.result.error || s.result.verified === false) && !/The user said no/.test(s.result.error || ''));
       if (failed.length) notifyError('Open Verse Ai ran into a problem', `${OVAAgent.label(failed[0].name, failed[0].args)}: ${failed[0].result.error || "it didn't take"}${failed.length > 1 ? ` (+${failed.length - 1} more)` : ''}`);
     }
-    if (r.done) return { answer: r.answer, sources: r.sources || [], model: r.model, steps: steps.map((s) => s.name), edited: ctx.edited || null, acted: Boolean(ctx.acted || ctx.navigated) };
+    if (r.done && r.needs_input) notifyError('Open Verse Ai needs your answer', r.answer);
+    if (r.done) return { answer: r.answer, needs_input: Boolean(r.needs_input), sources: r.sources || [], model: r.model, steps: steps.map((s) => s.name), edited: ctx.edited || null, acted: Boolean(ctx.acted || ctx.navigated) };
     for (const c of r.calls || []) {
       post({ type: 'step', label: OVAAgent.label(c.name, c.args), running: true });
       const result = await runClientTool(c, ctx);
