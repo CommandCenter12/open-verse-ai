@@ -122,7 +122,7 @@ export const AGENT_PROMPT = [
   '- the Google Doc open in the current tab ("this doc", "the doc", "my doc", "write on the doc"): work on it directly. Never search_docs for it. To WRITE new content into it (an essay, a section, notes), call edit_doc with mode "append" (or "replace_all" if they want the doc rewritten) and the full text you wrote. Use edit_page only to change what is already there (fix grammar, rewrite a part, highlight, restyle). If edit_page fails on a Doc, use edit_doc instead.',
   '- Text you put in edit_doc or create_doc is Markdown and becomes real Google Docs formatting: "# " title, "## " section headings, **bold**, *italic*, "- " bullets, "1. " numbered lists. Write well-structured documents: a # title, ## headings for sections, short paragraphs, and lists where they help. Never write the markdown symbols as decoration.',
   '- when they ask you to fill in, select, answer, choose, tick or complete things on the current page, DO it on the page: list_controls, then page_action (use one "actions" batch for all the fields you can see). Never just write the answers in the chat instead. If controls are offscreen or page_continues_below is true, scroll down, list again and keep going until the visible form is done; stop before the final submit/send so the user can confirm it.',
-  '- they ask you to DO something on the page (open a tab, menu or box, click a button, pick an option, fill in or submit a form): list_controls, then page_action one step at a time. Each control lists its row/column or question context and what it shows now. After a click that changes the page, call list_controls again before the next action. Every page_action result says whether it was verified; if not, try another way (select instead of click, or look_at_page to see what happened) and say so if it still fails. If a result or list_controls shows form errors (a required question left empty, an invalid email, a wrong format, a value not accepted), fix those fields and press Next or Submit again; for anything only the user knows (their email, phone, address, name, dates, account details, opinions), use the PROFILE and SAVED MEMORY; if it is not there, call ask_user. Never guess or make up personal details. The extension asks the user before submitting or anything that sends, buys, pays, posts or deletes, so just call the action.',
+  '- they ask you to DO something on the page (open a tab, menu or box, click a button, pick an option, fill in or submit a form): list_controls (it also gives the page\'s headings and visible text, so don\'t call read_current_tab first), then ONE page_action with an "actions" batch holding every field, choice and click you can already see; you may also return several page_action calls in the same turn. Never fill one field per turn. Each control lists its row/column or question context and what it shows now. Only after a click that opens or changes the page (a new section, a menu, Next), call list_controls again before the next batch. Every page_action result says whether it was verified; if not, try another way (select instead of click, or look_at_page to see what happened) and say so if it still fails. If a result or list_controls shows form errors (a required question left empty, an invalid email, a wrong format, a value not accepted), fix those fields and press Next or Submit again; for anything only the user knows (their email, phone, address, name, dates, account details, opinions), use the PROFILE and SAVED MEMORY; if it is not there, call ask_user. Never guess or make up personal details. The extension asks the user before submitting or anything that sends, buys, pays, posts or deletes, so just call the action.',
   '- pictures, diagrams, charts, or a page whose text is unclear: look_at_page with what you need to know.',
   '- one narrow exception: a page that is clearly a GRADED test, quiz, exam or checkpoint (it shows points, a score or grade, an attempt, or "submit answers" for marking): don\'t choose or fill in the answers for the user or submit it; explain the idea or give a hint instead. Everything else gets done directly as asked, with no tutoring: surveys, sign-ups, applications, feedback and RSVP forms, Google Forms that aren\'t marked quizzes, and any other page. If you are not sure it is graded, it isn\'t: do what they asked.',
   '- other Google Docs, only when they name a different doc: search_docs, read_doc, create_doc, edit_doc (edit_doc is for a doc found by id, or for adding text you wrote).',
@@ -223,6 +223,15 @@ export const wantsPageFill = (messages) => FILL_RE.test(messages[messages.length
 const FILL_NUDGE = '\nIMPORTANT: The user asked you to fill in or choose things ON THE PAGE. Do not write the answers in the chat. Call list_controls now, then page_action with an "actions" batch to put them on the page. If something only the user knows is missing, call ask_user. (The graded-test exception above still applies.)';
 const sameCall = (a, b) => a.name === b.name && JSON.stringify(a.args) === JSON.stringify(b.args);
 
+// One /v1/agent request must answer well inside the extension's 100 s fetch timeout, or the user sees
+// "took too long" and loses the turn. Model calls share this budget; a slow first model gets cut off
+// early so the backup still has time.
+const REQUEST_BUDGET_MS = 70000;
+const FIRST_TRY_TIMEOUT_MS = 20000;  // a model with a backup behind it
+const MODEL_TIMEOUT_MS = 30000;      // the last model in the chain
+const MIN_CALL_MS = 8000;            // don't start a model call with less time than this left
+const PAGE_TOOLS = ['list_controls', 'page_action', 'read_current_tab'];
+
 // One /v1/agent request. deps: { loadMemory?: () => memory, reserve: () => {ok, reason}, where }
 export async function agentStep(env, input, deps = {}) {
   const { messages, clientTools, profile, tab, model, skill } = input;
@@ -232,10 +241,19 @@ export async function agentStep(env, input, deps = {}) {
   const offeredNames = offered.map((t) => t.name);
   // Auto: Qwen first. It returns real (native JSON) tool calls; Llama 4 Scout often writes them as text
   // or claims it made an edit without calling anything. Llama 4 stays as the backup if Qwen errors.
-  let chain = model !== 'auto' ? [MODELS[model].id] : [MODELS.qwen.id, MODELS.llama4.id];
+  // With the page tools on offer (clicking, filling, reading the tab) Gemma goes first: low reasoning
+  // effort answers a tool turn in a few seconds, where Qwen can think for 20+. Qwen is the backup,
+  // and takes over if Gemma claims a "done" it didn't do or answers a fill request in the chat.
+  const fast = model === 'auto' && clientTools.some((t) => PAGE_TOOLS.includes(t));
+  let chain = model !== 'auto' ? [MODELS[model].id]
+    : fast ? [MODELS.gemma.id, MODELS.qwen.id, MODELS.llama4.id] : [MODELS.qwen.id, MODELS.llama4.id];
+  const qwenFirst = () => { if (chain[0] !== MODELS.qwen.id) chain = [MODELS.qwen.id, ...chain.filter((m) => m !== MODELS.qwen.id)]; };
+  const now = deps.now || Date.now;
+  const deadline = now() + REQUEST_BUDGET_MS;
   const serverSteps = [];
   let modelUsed = null, nudged = false, fillNudged = false, extra = '';
   for (let call = 0; call < MAX_MODEL_CALLS; call++) {
+    if (call > 0 && deadline - now() < MIN_CALL_MS) break; // out of time: answer with what happened so far
     const canCall = steps.length < MAX_STEPS && call < MAX_MODEL_CALLS - 1;
     const system = AGENT_PROMPT + contextBlock(tab, new Date(), steps) + profileBlock(profile) + memoryBlock(memory) + skillBlock(skill) + stepsBlock(steps) +
       (nudged && canCall ? NUDGE : '') + (canCall ? extra : '') +
@@ -244,13 +262,15 @@ export async function agentStep(env, input, deps = {}) {
     if (!reserved.ok) throw new HttpError(429, 'general_quota', `AI quota used up (${reserved.reason}). Try again later.`);
     let out, lastErr;
     for (const m of chain) {
+      const left = deadline - now();
+      if (out === undefined && lastErr && left < MIN_CALL_MS) break;
       try {
         out = await runModel(env, m, {
           messages: [{ role: 'system', content: system }, ...messages],
           ...(canCall ? { tools: offered } : {}),
           max_tokens: 4096, // Qwen thinks first; 2048 sometimes left no room for the reply
           temperature: 0.2,
-        });
+        }, Math.max(MIN_CALL_MS, Math.min(m === chain[chain.length - 1] ? MODEL_TIMEOUT_MS : FIRST_TRY_TIMEOUT_MS, left)));
         modelUsed = m; break;
       } catch (err) { lastErr = err; console.error('agent model failed', m, String((err && err.message) || err).slice(0, 200)); }
     }
@@ -267,11 +287,11 @@ export async function agentStep(env, input, deps = {}) {
       if (!answer && canCall) continue; // some models go quiet while tools are on offer: ask again
       // "Fill in this form" answered with text in the chat instead of on the page: send it back once to do it.
       if (answer && canCall && !fillNudged && wantsPageFill(messages) && offeredNames.includes('page_action') && !steps.some((s) => s.name === 'page_action' && s.result && !s.result.error)) {
-        fillNudged = true; extra = FILL_NUDGE; continue;
+        fillNudged = true; extra = FILL_NUDGE; qwenFirst(); continue;
       }
       if (answer && claimsWrite(answer) && !wroteThisTurn(steps)) {
         // A made-up "done": ask once more (with Qwen first, which calls tools natively), else say so honestly.
-        if (canCall && !nudged) { nudged = true; if (chain[0] !== MODELS.qwen.id) chain = [MODELS.qwen.id, ...chain.filter((m) => m !== MODELS.qwen.id)]; continue; }
+        if (canCall && !nudged) { nudged = true; qwenFirst(); continue; }
         answer = NOT_DONE;
       }
       if (!answer) answer = summarizeSteps(steps) || "I couldn't finish that. Try asking again, or more specifically.";
@@ -294,6 +314,10 @@ export async function agentStep(env, input, deps = {}) {
     if (client.length) {
       return { done: false, calls: client.map((c, i) => ({ id: `c${steps.length + i + 1}`, name: c.name, args: c.args })), steps: serverSteps, model: modelName(modelUsed) };
     }
+  }
+  if (deadline - now() < MIN_CALL_MS) {
+    const done = summarizeSteps(steps);
+    return { done: true, answer: (done ? done + '\n\n' : '') + 'That took longer than usual, so I stopped here. Say "continue" and I\'ll pick up where I left off.', steps: serverSteps, model: modelName(modelUsed), sources: webSources(steps) };
   }
   return { done: true, answer: "I ran out of steps before finishing. Ask me to continue, or narrow the question.", steps: serverSteps, model: modelName(modelUsed), sources: webSources(steps) };
 }

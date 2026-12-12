@@ -249,12 +249,30 @@
       if (el.form && el.form.getAttribute('action')) { try { c.form_to = new URL(el.form.action, location.href).host; } catch { /* skip */ } }
       out.push(c);
     }
+    // Headings and the visible text, so the agent knows what the page is about without a read_current_tab round-trip.
+    function pageSummary(vh) {
+      const tidy = (t, n) => String(t || '').replace(/\s+/g, ' ').trim().slice(0, n);
+      const seen = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < vh; };
+      const headings = [...document.querySelectorAll('h1,h2,h3,[role="heading"],legend')]
+        .filter(seen).map((h) => tidy(h.innerText, 100)).filter(Boolean);
+      const lines = [];
+      let total = 0;
+      for (const el of document.querySelectorAll('h1,h2,h3,h4,p,li,label,legend,td,th,[role="heading"],[role="listitem"]')) {
+        if (total > 1500) break;
+        if (!seen(el) || el.closest('nav,footer,script,style,[aria-hidden="true"]')) continue;
+        const t = tidy(el.innerText, 200);
+        if (!t || lines.includes(t) || lines.some((l) => l.includes(t))) continue;
+        lines.push(t); total += t.length;
+      }
+      return { headings: [...new Set(headings)].slice(0, 12), visible_text: tidy(lines.join(' | '), 1500) };
+    }
     const below = out.filter((c) => c.offscreen && document.querySelector(`[data-ova-ctl="${c.ref}"]`).getBoundingClientRect().top >= vh).length;
     const doc = document.scrollingElement || document.documentElement;
     return {
       title: document.title, url: location.href, controls: out, more: out.length >= max,
       offscreen_below: below, offscreen_above: out.filter((c) => c.offscreen).length - below,
       page_continues_below: doc.scrollTop + window.innerHeight < doc.scrollHeight - 4,
+      page: pageSummary(vh), // last, so a long control list is never cut to make room for it
     };
   }
 

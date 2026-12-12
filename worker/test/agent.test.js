@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { d1 } from './helpers/d1.mjs';
 import worker from '../src/index.js';
 import { generateKey, sha256Hex } from '../src/keys.js';
-import { validateAgent, stepsBlock, webSources, CLIENT_TOOL_NAMES, MAX_STEPS } from '../src/agent.js';
+import { validateAgent, stepsBlock, webSources, CLIENT_TOOL_NAMES, MAX_STEPS, agentStep } from '../src/agent.js';
 
 const toolCall = (name, args = {}) => ({ tool_calls: [{ name, arguments: args }] });
 const text = (t) => ({ choices: [{ message: { content: t } }] });
@@ -195,4 +195,27 @@ test('fill requests answered only in chat are sent back once to act on the page'
   const r2 = await s2.call(o2, '/v1/agent', ask('what is the capital of France?', { model: 'qwen' }));
   assert.equal(r2.body.answer, 'Paris.');
   assert.equal(s2.calls.length, 1);
+});
+
+test('one agent request stays inside its time budget, so the extension never times out', async () => {
+  let t = 0;
+  const seen = [];
+  // Every model call is slow and comes back empty, so the loop would keep asking again.
+  const env = { AI: { run: async (model) => { seen.push(model); t += 25000; return text(''); } } };
+  const input = { messages: [{ role: 'user', content: 'fix the doc' }], clientTools: CLIENT_TOOL_NAMES, steps: [], model: 'auto', profile: null, tab: null, skill: null };
+  const r = await agentStep(env, input, { reserve: async () => ({ ok: true }), now: () => t });
+  assert.equal(r.done, true);
+  assert.match(r.answer, /took longer than usual/);
+  assert.equal(seen.length, 3); // at 0, 25 and 50 s; then under 8 s of the 70 s budget is left
+  assert.ok(t <= 80000, `spent ${t} ms`);
+});
+
+test('the prompt asks for whole-form batches and skips the read_current_tab round-trip', async () => {
+  const { DB, calls, call } = setup([toolCall('list_controls')]);
+  const owner = await key(DB, 'owner');
+  await call(owner, '/v1/agent', ask('fill in this form'));
+  const sys = calls[0].input.messages[0].content;
+  assert.match(sys, /ONE page_action with an "actions" batch/);
+  assert.match(sys, /Never fill one field per turn/);
+  assert.match(sys, /don't call read_current_tab first/);
 });

@@ -239,7 +239,7 @@ async function listControls(a, ctx) {
   const t = (await settle(tab.id, 5000)) || tab;
   const r = await inPage(t.id, OVAPage.listControls, [MAX_CONTROLS, String(a.filter || '').slice(0, 60)]);
   ctx.controlsFor = { tabId: t.id, url: t.url };
-  if (!r.controls.length) return { title: r.title, url: r.url, controls: [], note: a.filter ? 'Nothing matches that filter. Try without it.' : 'Nothing on this page can be clicked or filled.' };
+  if (!r.controls.length) return { title: r.title, url: r.url, page: r.page, controls: [], note: a.filter ? 'Nothing matches that filter. Try without it.' : 'Nothing on this page can be clicked or filled.' };
   return { ...r, note: 'Use page_action with a ref number. Refs stay valid until the page changes.' };
 }
 

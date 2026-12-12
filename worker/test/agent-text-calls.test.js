@@ -104,11 +104,20 @@ const DOC = '1zLYo8lx7QJ1p-NZ69qybxz84jXu9fT2Yrj8aHIXYNC4';
 const docTab = { title: 'Dogs - Google Docs', url: `https://docs.google.com/document/d/${DOC}/edit` };
 const msgs = [{ role: 'user', content: 'Write on the doc about why dogs are the best' }];
 
-test('auto agent turns use Qwen (native tool calls) first', async () => {
-  const { calls, post } = await ownerSetup([{ tool_calls: [{ name: 'read_current_tab', arguments: {} }] }]);
-  const r = await post({ messages: msgs, client_tools: CLIENT_TOOL_NAMES, tab: docTab });
-  assert.equal(calls[0].model, '@cf/qwen/qwen3.8-27b');
+test('auto agent turns with page tools try fast Gemma first; without them Qwen goes first', async () => {
+  let s = await ownerSetup([{ tool_calls: [{ name: 'read_current_tab', arguments: {} }] }]);
+  let r = await s.post({ messages: msgs, client_tools: CLIENT_TOOL_NAMES, tab: docTab });
+  assert.equal(s.calls[0].model, '@cf/google/gemma-4-26b-a4b-it');
   assert.deepEqual(r.calls.map((c) => c.name), ['read_current_tab']);
+  // Gemma fails: Qwen is the backup.
+  s = await ownerSetup([() => { throw new Error('boom'); }, { tool_calls: [{ name: 'list_controls', arguments: {} }] }]);
+  r = await s.post({ messages: msgs, client_tools: CLIENT_TOOL_NAMES, tab: docTab });
+  assert.deepEqual(s.calls.map((c) => c.model), ['@cf/google/gemma-4-26b-a4b-it', '@cf/qwen/qwen3.8-27b']);
+  assert.deepEqual(r.calls.map((c) => c.name), ['list_controls']);
+  // No page tools on offer (an older extension, or docs-only): Qwen, which calls tools natively, first.
+  s = await ownerSetup([{ tool_calls: [{ name: 'read_doc', arguments: { doc_id: DOC } }] }]);
+  await s.post({ messages: msgs, client_tools: ['read_doc', 'edit_doc'], tab: docTab });
+  assert.equal(s.calls[0].model, '@cf/qwen/qwen3.8-27b');
 });
 
 test('a bare edit_doc(...) line followed by a fake "edit has been made" runs the edit', async () => {
