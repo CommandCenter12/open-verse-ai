@@ -256,11 +256,37 @@ async function pageAction(call, ctx) {
   const now = (await currentTab(ctx.windowId)) || after;
   const changed = now.id !== tab.id || now.url !== tab.url;
   if (changed) ctx.controlsFor = null;
+  // Validation messages the action brought up (required question, invalid email…), so the agent fixes them.
+  let errors = [];
+  if (!changed) { try { errors = await inPage(tab.id, OVAPage.formErrors, []); } catch { /* page busy */ } }
   return {
+    ...(errors.length ? { form_errors: errors } : {}),
     done: true, action, control: info.label || info.tag, ...r, url: now.url, title: now.title,
     page_changed: changed,
-    note: changed ? 'The page changed: call list_controls (or read_current_tab) before the next action.' : 'Same page. Call list_controls again if the click opened something new (a menu, box or dialog).',
+    note: errors.length ? 'The form shows errors (form_errors). Fix those fields (their ref numbers are given when known), then try again. If you cannot tell what is wanted, ask the user.'
+      : r && r.verified === false ? "It didn't take: the page doesn't show the new value. Try another way (select, choose, or click then list_controls), or look_at_page to see why."
+      : changed ? 'The page changed: call list_controls (or read_current_tab) before the next action.' : 'Same page. Call list_controls again if the click opened something new (a menu, box or dialog).',
   };
+}
+
+// look_at_page: a screenshot of the visible part of the tab, read by the vision model (/v1/vision).
+async function lookAtPage(a, ctx) {
+  const { tab, error } = await usableTab(ctx.windowId);
+  if (error) return { error };
+  let image;
+  try { image = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 70 }); }
+  catch (e) { return { error: /permission|activeTab|<all_urls>/i.test(String(e && e.message)) ? NO_ACCESS : 'Could not take a screenshot of this tab: ' + String((e && e.message) || e).slice(0, 150) }; }
+  const r = await apiPost('/v1/vision', { image, question: String(a.question || 'Describe what is on this screen, reading all text exactly.').slice(0, 1000) });
+  return { title: tab.title, url: tab.url, what_is_visible: r.description, note: 'Only the visible part of the page. Scroll with page_action "scroll" to see more.' };
+}
+
+// A macOS (system) notification when a turn hits an error, so you see it with the panel closed.
+async function notifyError(title, message) {
+  try {
+    const { notifyErrors = true } = await store.get('notifyErrors');
+    if (!notifyErrors || !chrome.notifications) return;
+    chrome.notifications.create('ova-' + Date.now(), { type: 'basic', iconUrl: 'icons/icon128.png', title: String(title).slice(0, 80), message: String(message).slice(0, 240), priority: 1 });
+  } catch { /* notifications off */ }
 }
 
 // Runs one tool the server handed back. ctx: { windowId, steps, confirm(question) → Promise<boolean> }
@@ -284,6 +310,7 @@ async function runClientTool(call, ctx) {
         ctx.edited = { tabId: tab.id, web: r.undo === 'web' && r.done > 0 };
         return { edited: true, summary: r.summary, changes_made: r.done, skipped: (r.failed || []).slice(0, 5), undo: r.undo === 'web' ? 'Undo button in the panel (until the page reloads)' : r.undo };
       }
+      case 'look_at_page': return await lookAtPage(a, ctx);
       case 'list_controls': return await listControls(a, ctx);
       case 'page_action': return await pageAction(call, ctx);
       case 'save_memory': {
@@ -323,7 +350,7 @@ async function runClientTool(call, ctx) {
 
 // Tools the extension can offer right now (Docs tools only once Google sign-in is set up).
 async function clientTools() {
-  const base = ['read_current_tab', 'save_memory', 'edit_page', 'list_controls', 'page_action'];
+  const base = ['read_current_tab', 'save_memory', 'edit_page', 'look_at_page', 'list_controls', 'page_action'];
   return (await googleToken()) ? [...base, 'search_docs', 'read_doc', 'create_doc', 'edit_doc'] : base;
 }
 
@@ -348,6 +375,10 @@ async function runAgent({ messages, windowId, model, skill }, post, confirm) {
       r = await apiPost('/v1/agent', body());
     }
     for (const s of r.steps || []) { steps.push(s); post({ type: 'step', label: OVAAgent.label(s.name, s.args), error: Boolean(s.result && s.result.error) }); }
+    if (r.done) {
+      const failed = steps.filter((s) => s.result && (s.result.error || s.result.verified === false) && !/The user said no/.test(s.result.error || ''));
+      if (failed.length) notifyError('Open Verse Ai ran into a problem', `${OVAAgent.label(failed[0].name, failed[0].args)}: ${failed[0].result.error || "it didn't take"}${failed.length > 1 ? ` (+${failed.length - 1} more)` : ''}`);
+    }
     if (r.done) return { answer: r.answer, sources: r.sources || [], model: r.model, steps: steps.map((s) => s.name), edited: ctx.edited || null, acted: Boolean(ctx.acted || ctx.navigated) };
     for (const c of r.calls || []) {
       post({ type: 'step', label: OVAAgent.label(c.name, c.args), running: true });
@@ -381,7 +412,7 @@ chrome.runtime.onConnect.addListener((port) => {
     // Calling an extension API resets the idle timer, so tick one while the turn runs.
     const keepAlive = setInterval(() => { chrome.runtime.getPlatformInfo(() => {}); post({ type: 'alive' }); }, 15000);
     try { post({ type: 'done', ...(await runAgent(msg, post, confirm)) }); }
-    catch (e) { post({ type: 'error', error: String((e && e.message) || e) }); }
+    catch (e) { const m = String((e && e.message) || e); post({ type: 'error', error: m }); notifyError('Open Verse Ai stopped', m); }
     finally { clearInterval(keepAlive); }
   });
 });

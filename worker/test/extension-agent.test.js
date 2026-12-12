@@ -108,3 +108,9 @@ test('chat page key: same Google Doc stays, new link or new doc is a new page', 
   assert.notEqual(A.pageKey('https://www.youtube.com/watch?v=1'), A.pageKey('https://www.youtube.com/watch?v=2'));
   assert.notEqual(A.pageKey('https://site.com/a'), A.pageKey('https://site.com/b'));
 });
+
+test('labels for the new page tools', () => {
+  assert.equal(A.label('page_action', { action: 'choose', ref: 2 }), 'Picking #2');
+  assert.equal(A.label('look_at_page'), 'Looking at the screen');
+  assert.ok(A.tainted([{ name: 'look_at_page' }]));
+});

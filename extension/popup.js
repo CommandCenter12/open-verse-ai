@@ -242,6 +242,10 @@
   $('#all-tabs').addEventListener('click', async () => { try { status((await chrome.permissions.request(ALL)) ? 'The agent can read the tab you are on when you ask.' : 'Not changed.', 'ok'); } catch (e) { status(e.message, 'err'); } refreshTabAccess(); });
   $('#all-tabs-off').addEventListener('click', async () => { await chrome.permissions.remove(ALL); status('Turned off.'); refreshTabAccess(); });
 
+  // ---------- error notifications (background.js notifyError) ----------
+  store.get('notifyErrors').then(({ notifyErrors = true }) => { $('#notify-errors').checked = notifyErrors; });
+  $('#notify-errors').addEventListener('change', async (e) => { await store.set({ notifyErrors: e.target.checked }); status(e.target.checked ? 'Error alerts on.' : 'Error alerts off.', 'ok'); });
+
   // ---------- skills ----------
   // Synced with the chat page through /v1/skills (owner key). Local storage is the offline copy;
   // if the API can't be reached, the next save uploads the list again.

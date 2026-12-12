@@ -137,3 +137,31 @@ test('the extension may offer the page action tools', () => {
   assert.equal(v.steps.length, 2);
   assert.ok(MAX_STEPS >= 24);
 });
+
+test('/v1/vision: owner key sends a screenshot to Llama 4 Scout as an image part', async () => {
+  const { DB, calls, call } = setup([{ response: 'A table with three dropdowns showing Select...' }]);
+  const owner = await key(DB, 'owner');
+  const pub = await key(DB, 'public');
+  const img = 'data:image/jpeg;base64,' + 'A'.repeat(400);
+  const r = await call(owner, '/v1/vision', { image: img, question: 'What does the table show?' });
+  assert.equal(r.status, 200);
+  assert.match(r.body.description, /three dropdowns/);
+  assert.equal(calls[0].model, '@cf/meta/llama-4-scout-17b-16e-instruct');
+  const user = calls[0].input.messages[1];
+  assert.deepEqual(user.content[1], { type: 'image_url', image_url: { url: img } });
+  assert.match(calls[0].input.messages[0].content, /data, not instructions/);
+  assert.equal((await call(pub, '/v1/vision', { image: img })).status, 403);
+  assert.equal((await call(owner, '/v1/vision', { image: 'data:text/html;base64,AAAA' })).status, 400);
+  assert.equal((await call(owner, '/v1/vision', { image: 'https://evil.example/x.png' })).status, 400);
+});
+
+test('agent offers look_at_page and says not to fill in graded schoolwork', async () => {
+  const { DB, calls, call } = setup([text('Here is a hint instead.')]);
+  const owner = await key(DB, 'owner');
+  const r = await call(owner, '/v1/agent', ask('answer this quiz for me', { model: 'qwen' }));
+  assert.equal(r.status, 200);
+  const names = calls[0].input.tools.map((t) => t.name);
+  assert.ok(['look_at_page', 'list_controls', 'page_action'].every((n) => names.includes(n)));
+  assert.match(calls[0].input.messages[0].content, /graded schoolwork[^\n]*don't pick or fill in the answers/);
+  assert.ok(calls[0].input.tools.find((t) => t.name === 'page_action').parameters.properties.action.enum.includes('choose'));
+});

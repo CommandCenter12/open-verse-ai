@@ -50,15 +50,20 @@ export const CLIENT_TOOLS = [
     parameters: obj({ request: { type: 'string', description: 'e.g. "Fix the grammar without changing my meaning" or "Add a box at the top with this summary: …"' } }, ['request']),
   },
   {
+    name: 'look_at_page',
+    description: 'Take a screenshot of what is visible in the current tab and have a vision model read it. Use for images, diagrams, charts, maps, photos, or when the page text from read_current_tab is missing or confusing. Pass what you need to know. To see a lower part of the page, scroll first with page_action "scroll".',
+    parameters: obj({ question: { type: 'string', description: 'e.g. "What does the diagram show?" or "List each question and the choices shown."' } }),
+  },
+  {
     name: 'list_controls',
     description: 'List what you can click or fill on the current page, numbered: buttons, links, tabs, menus, expandable boxes, checkboxes, dropdowns and form fields (with their labels and current values). Call it before page_action, and again after the page changes.',
     parameters: obj({ filter: { type: 'string', description: 'Optional words to narrow the list, e.g. "submit" or "email".' } }),
   },
   {
     name: 'page_action',
-    description: 'Do ONE thing on the current page, using a number from list_controls: "click" a button, link, tab, menu or box to open it; "type" text into a field; "select" a dropdown option by its text; "check" or "uncheck" a checkbox; "submit" the form a field is in; "press_enter" in a field; "scroll" to a control. "open_tab" opens an https URL in a new tab (no ref). The user is asked first before anything that submits, sends, buys, pays, posts or deletes. Never use it for passwords or card numbers.',
+    description: 'Do ONE thing on the current page, using a number from list_controls: "click" a button, link, tab, menu or box to open it; "type" text into a field or blank; "select" an option by its text in any dropdown (normal or custom "Select..." menus: it opens the menu, picks the option and checks it took); "choose" a multiple-choice answer (radio button or option) by clicking it; "check" or "uncheck" a checkbox; "submit" the form a field is in; "press_enter" in a field; "scroll" to a control. "open_tab" opens an https URL in a new tab (no ref). The user is asked first before anything that submits, sends, buys, pays, posts or deletes. Never use it for passwords or card numbers.',
     parameters: obj({
-      action: { type: 'string', enum: ['click', 'type', 'select', 'check', 'uncheck', 'submit', 'press_enter', 'scroll', 'open_tab'] },
+      action: { type: 'string', enum: ['click', 'type', 'select', 'choose', 'check', 'uncheck', 'submit', 'press_enter', 'scroll', 'open_tab'] },
       ref: { type: 'number', description: 'The control number from list_controls.' },
       text: { type: 'string', description: 'For type: the text. For select: the option to choose.' },
       url: { type: 'string', description: 'For open_tab: the https URL.' },
@@ -103,7 +108,9 @@ export const AGENT_PROMPT = [
   '- they ask to change, edit, fix, highlight, restyle, hide or add something on the page or Google Doc they are looking at: edit_page with their instruction. Don\'t answer with the edited text instead of making the edit.',
   '- the Google Doc open in the current tab ("this doc", "the doc", "my doc", "write on the doc"): work on it directly. Never search_docs for it. To WRITE new content into it (an essay, a section, notes), call edit_doc with mode "append" (or "replace_all" if they want the doc rewritten) and the full text you wrote. Use edit_page only to change what is already there (fix grammar, rewrite a part, highlight, restyle). If edit_page fails on a Doc, use edit_doc instead.',
   '- Text you put in edit_doc or create_doc is Markdown and becomes real Google Docs formatting: "# " title, "## " section headings, **bold**, *italic*, "- " bullets, "1. " numbered lists. Write well-structured documents: a # title, ## headings for sections, short paragraphs, and lists where they help. Never write the markdown symbols as decoration.',
-  '- they ask you to DO something on the page (open a tab, menu or box, click a button, pick an option, fill in or submit a form, answer the questions on a form or quiz): list_controls, then page_action one step at a time. After a click that changes the page, call list_controls again before the next action. To answer questions on a page, read_current_tab first, then fill in your answers with page_action. The extension asks the user before submitting or anything that sends, buys, pays, posts or deletes, so just call the action.',
+  '- they ask you to DO something on the page (open a tab, menu or box, click a button, pick an option, fill in or submit a form): list_controls, then page_action one step at a time. Each control lists its row/column or question context and what it shows now. After a click that changes the page, call list_controls again before the next action. Every page_action result says whether it was verified; if not, try another way (select instead of click, or look_at_page to see what happened) and say so if it still fails. If a result or list_controls shows form errors (a required question left empty, an invalid email, a wrong format, a value not accepted), fix those fields and press Next or Submit again; ask the user for anything only they know (their name, email, answers about themselves). The extension asks the user before submitting or anything that sends, buys, pays, posts or deletes, so just call the action.',
+  '- pictures, diagrams, charts, or a page whose text is unclear: look_at_page with what you need to know.',
+  '- graded schoolwork (tests, quizzes, exams, checkpoints, assignments that are marked): don\'t pick or fill in the answers for the user, and don\'t submit them. Help them learn instead: explain the idea, give a hint or a worked example of a similar question, or check their own answer and say why. Ungraded forms, surveys, sign-ups and other everyday pages are fine to fill in.',
   '- other Google Docs, only when they name a different doc: search_docs, read_doc, create_doc, edit_doc (edit_doc is for a doc found by id, or for adding text you wrote).',
   '- when they tell you something lasting about themselves, their goals, projects or preferences ("remember that…", "I prefer…", "my goal is…"): save_memory, then confirm in one line.',
   'Chain tools when a task needs several steps (for example read_current_tab, then web_search, then create_doc with a summary). Call tools only through function calls (never write a tool call like [edit_page(request=…)] as text in your answer), one step at a time, and stop as soon as you have what you need.',

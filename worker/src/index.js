@@ -10,6 +10,7 @@ import { loadMemory } from './memory.js';
 import { webProvider } from './tools.js';
 import { validatePageEdit, planPageEdit, PAGE_EDIT_BODY_BYTES } from './pageedit.js';
 import { validateAgent, agentStep, AGENT_BODY_BYTES } from './agent.js';
+import { validateVision, lookAt, VISION_BODY_BYTES } from './vision.js';
 import { validateSnapshot, saveSnapshot, latestPortfolio, PORTFOLIO_BODY_BYTES } from './portfolio.js';
 import { validateSkills, listSkills, saveSkills, SKILLS_BODY_BYTES } from './skills.js';
 import { validateImage, generateImage, imageProvider, IMAGE_BODY_BYTES, reserveImage, imageUsage, providerFor, validateOpenAiImage, openAiImageResponse, imagePrompt } from './image.js';
@@ -218,6 +219,25 @@ async function route(request, env, ctx) {
         reserve: () => reserveGeneral(env.DB, row, env, 1),
         where: request.cf && request.cf.latitude ? { latitude: request.cf.latitude, longitude: request.cf.longitude, city: request.cf.city, country: request.cf.country } : null,
       }), 200, rl);
+    } catch (err) {
+      if (err && err.code === 'ai_daily_limit') throw new HttpError(429, 'ai_daily_limit', "Today's free AI allowance is used up. It resets at 00:00 UTC.");
+      throw err;
+    }
+  }
+
+  // Owner-only: the extension's look_at_page tool (a screenshot of the tab + a question → what's on it).
+  if (path === '/v1/vision') {
+    if (method !== 'POST') throw new HttpError(405, 'method_not_allowed', 'Use POST.');
+    const row = await authenticate(request, env.DB);
+    if (row.scope !== 'owner') throw new HttpError(403, 'owner_only', 'Looking at the page needs an owner key.');
+    const input = validateVision(await readJson(request, VISION_BODY_BYTES));
+    if (!aiConfigured(env)) throw new HttpError(503, 'ai_disabled', 'AI answers are turned off on this server.');
+    const rl = await enforceAsk(env.DB, row.key_hash, env);
+    ctx.waitUntil(touchKey(env.DB, row.id));
+    const reserved = await reserveGeneral(env.DB, row, env, 1);
+    if (!reserved.ok) throw new HttpError(429, 'general_quota', `AI quota used up (${reserved.reason}). Try again later.`);
+    try {
+      return json(await lookAt(env, input), 200, rl);
     } catch (err) {
       if (err && err.code === 'ai_daily_limit') throw new HttpError(429, 'ai_daily_limit', "Today's free AI allowance is used up. It resets at 00:00 UTC.");
       throw err;

@@ -96,6 +96,12 @@
       <div class="row"><button class="small" id="all-tabs">Allow reading any tab</button><button class="ghost small" id="all-tabs-off" hidden>Turn off</button></div>
     </details>
 
+    <details id="notify-setup">
+      <summary>Error alerts</summary>
+      <p class="muted">When the agent hits an error (a click that didn't take, a page it couldn't read, a failed request), it shows a Mac notification, so you see it even with the panel closed. If none appear, allow Google Chrome in System Settings → Notifications.</p>
+      <label class="row"><input type="checkbox" id="notify-errors"> Show a notification when something goes wrong</label>
+    </details>
+
     <details id="bio-setup">
       <summary>Touch ID / Face ID</summary>
       <p class="muted">Unlock with your fingerprint or face instead of typing the passcode. The extension stays unlocked until you press Lock (or quit Chrome). Your passcode keeps working.</p>

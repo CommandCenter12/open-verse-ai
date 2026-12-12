@@ -3,7 +3,7 @@
 (function (root) {
   // Tools whose results contain text someone else wrote (web pages, docs, search results).
   // After one of these ran in a turn, anything the agent writes needs the user's click.
-  const UNTRUSTED = new Set(['read_current_tab', 'read_doc', 'search_docs', 'web_search', 'list_controls']);
+  const UNTRUSTED = new Set(['read_current_tab', 'read_doc', 'search_docs', 'web_search', 'list_controls', 'look_at_page']);
   const MAX_TEXT = 50000;
   const BIG_EDIT_CHARS = 2000;
 
@@ -204,9 +204,9 @@
   const LABELS = {
     read_current_tab: 'Reading this page', save_memory: 'Saving to memory', search_docs: 'Searching your Google Docs', read_doc: 'Reading the doc',
     create_doc: 'Creating a Google Doc', edit_doc: 'Editing the doc', edit_page: 'Editing this page', web_search: 'Searching the web', get_portfolio_status: 'Checking your portfolio',
-    get_stock_quote: 'Getting a quote', get_weather: 'Checking the weather', calculate: 'Calculating', list_controls: 'Looking at the buttons and fields',
+    get_stock_quote: 'Getting a quote', get_weather: 'Checking the weather', calculate: 'Calculating', list_controls: 'Looking at the buttons and fields', look_at_page: 'Looking at the screen',
   };
-  const ACTIONS = { click: 'Clicking', type: 'Typing into', select: 'Choosing in', check: 'Ticking', uncheck: 'Unticking', submit: 'Submitting', press_enter: 'Pressing Enter in', scroll: 'Scrolling to' };
+  const ACTIONS = { click: 'Clicking', type: 'Typing into', select: 'Choosing in', choose: 'Picking', check: 'Ticking', uncheck: 'Unticking', submit: 'Submitting', press_enter: 'Pressing Enter in', scroll: 'Scrolling to' };
   const label = (name, args = {}) => name === 'page_action'
     ? (args.action === 'open_tab' ? `Opening ${String(args.url || 'a tab').slice(0, 60)}` : `${ACTIONS[args.action] || 'Using'} #${Number(args.ref) || '?'}`)
     : (LABELS[name] || name) + (name === 'web_search' && args.query ? `: ${String(args.query).slice(0, 60)}` : name === 'search_docs' && args.query ? `: ${String(args.query).slice(0, 60)}` : '');
