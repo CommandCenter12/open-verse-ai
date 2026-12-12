@@ -1,6 +1,6 @@
 # Open Verse Ai: Chrome extension
 
-Open Verse Ai opens as a **side panel** (click the icon or press ⌘⇧O), so it stays open while you browse.
+Open Verse Ai opens as a **side panel** for the tab you're on (click the icon or press ⌘⇧O). The panel belongs to that tab: switch to another tab and it stays behind, with its own chat, and the agent keeps working on its own tab. Open it on another tab to get a separate panel there.
 
 - **One Ask box, no modes:** type anything. It answers directly, or uses tools on its own: read the tab you're on, check your trading bot (P&L today and overall, positions, investor votes, days left), search the live web with source links, save things you tell it to remember, find/read/create Google Docs, and **edit the page or Google Doc you're on** ("fix the grammar", "highlight the dates", "hide the ads"). It chains them, e.g. "summarize this article and add it to my Research doc". It asks you first before overwriting or deleting text in a doc, and before saving memory once it has read a page, a doc or web results. Quick-action chips sit above the box; **Fix grammar / Add summary / Highlight key points** appear when you're on a Google Doc.
 - **Memory:** tap **Memory** to write your profile (about you, your trading bot / Command Center, how you like answers). It's sent with every Agent message. The same screen lists the facts the agent saved, with **Forget** buttons.

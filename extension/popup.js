@@ -19,6 +19,8 @@
   const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
   const store = chrome.storage.local, session = chrome.storage.session;
   const status = (t, kind = '') => { $('#status').textContent = t; $('#status').className = 'status ' + kind; };
+  // Opened from the toolbar icon, the panel belongs to one tab (popup.html?tab=ID): it works on that tab only.
+  const PANEL_TAB = Number(new URLSearchParams(location.search).get('tab')) || null;
   let apiBase = DEFAULT_API, ownerKey = null, skills = [], editingSkill = null, tabNow = null;
   const MAX_SKILLS = 30;
   const send = (msg) => new Promise((resolve, reject) => chrome.runtime.sendMessage(msg, (r) => {
@@ -82,7 +84,7 @@
     renderChips();
   }
   const refreshTab = async () => { if (!$('#main').hidden) { const t = await activeTab(); showTab(t); await newPageCheck(t); } };
-  chrome.tabs.onActivated.addListener(refreshTab);
+  if (!PANEL_TAB) chrome.tabs.onActivated.addListener(refreshTab);
   chrome.tabs.onUpdated.addListener((id, info) => { if (tabNow && id === tabNow.id && (info.title || info.url)) refreshTab(); });
 
   // ---------- quick actions (Google Doc chips only on a Doc) ----------
@@ -105,7 +107,7 @@
   // ---------- agent chat (loop runs in background.js) ----------
   const MAX_TURNS = 20;
   let chat = [], running = false, pendingConfirm = null;
-  const chatKey = async () => 'agentChat:' + (await chrome.windows.getCurrent()).id;
+  const chatKey = async () => (PANEL_TAB ? 'agentChat:tab:' + PANEL_TAB : 'agentChat:' + (await chrome.windows.getCurrent()).id);
   // The chat belongs to one page: moving to a different page (another link, a new doc, another tab)
   // starts a fresh chat. The same Google Doc stays the same page (see OVAAgent.pageKey). Pages the
   // agent itself opened or clicked through to keep the chat they came from.
@@ -196,7 +198,7 @@
       status("The extension's background worker restarted before the answer came back. Your message is still in the box: press ↑ to send it again.", 'err');
     });
     const windowId = (await chrome.windows.getCurrent()).id;
-    port.postMessage({ type: 'run', windowId, ...(skill ? { skill: { name: skill.name, instructions: skill.instructions } } : {}), messages: chat.slice(-MAX_TURNS).map((x) => ({ role: x.role, content: x.content.slice(0, 4000) })) });
+    port.postMessage({ type: 'run', windowId, ...(PANEL_TAB ? { tabId: PANEL_TAB } : {}), ...(skill ? { skill: { name: skill.name, instructions: skill.instructions } } : {}), messages: chat.slice(-MAX_TURNS).map((x) => ({ role: x.role, content: x.content.slice(0, 4000) })) });
   }
 
   // ---------- memory: profile + saved facts ----------
@@ -454,7 +456,10 @@
   });
 
   // ---------- reading the page ----------
-  async function activeTab() { const [t] = await chrome.tabs.query({ active: true, currentWindow: true }); return t || null; }
+  async function activeTab() {
+    if (PANEL_TAB) return chrome.tabs.get(PANEL_TAB).catch(() => null);
+    const [t] = await chrome.tabs.query({ active: true, currentWindow: true }); return t || null;
+  }
   // Pages Chrome never lets extensions read. An unknown URL is NOT treated as blocked: we just try.
   function blockedReason(url) {
     if (!url) return null;

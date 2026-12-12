@@ -10,11 +10,26 @@ const SCOPE = 'https://www.googleapis.com/auth/documents https://www.googleapis.
 const DRIVE_API = 'https://www.googleapis.com/drive/v3/files';
 const MAX_TAB_CHARS = 15000, MAX_AGENT_REQUESTS = 12, MAX_CONTROLS = 150;
 
-// Clicking the toolbar icon (or ⌘⇧O) opens the side panel.
-const panelOnClick = () => chrome.sidePanel && chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
-chrome.runtime.onInstalled.addListener(panelOnClick);
-chrome.runtime.onStartup.addListener(panelOnClick);
-panelOnClick();
+// Clicking the toolbar icon (or ⌘⇧O) opens the side panel for THIS tab only: it stays with the tab you
+// opened it on (with that tab's own chat) instead of following you to other tabs.
+const PER_TAB = Boolean(chrome.sidePanel && chrome.sidePanel.open);
+const panelSetup = () => {
+  if (!chrome.sidePanel) return;
+  chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: !PER_TAB }).catch(() => {});
+  if (PER_TAB) chrome.sidePanel.setOptions({ enabled: false }).catch(() => {}); // no panel on tabs you didn't open it on
+};
+chrome.runtime.onInstalled.addListener(panelSetup);
+chrome.runtime.onStartup.addListener(panelSetup);
+panelSetup();
+if (PER_TAB) {
+  chrome.action.onClicked.addListener((tab) => {
+    // Both calls go out in this same tick, so Chrome still counts the click as the user's gesture.
+    chrome.sidePanel.setOptions({ tabId: tab.id, path: `popup.html?tab=${tab.id}`, enabled: true }).catch(() => {});
+    chrome.sidePanel.open({ tabId: tab.id }).catch(() => {});
+  });
+}
+// A closed tab's chat goes with it.
+chrome.tabs.onRemoved.addListener((tabId) => { chrome.storage.session.remove([`agentChat:tab:${tabId}`, `agentChat:tab:${tabId}:page`]).catch(() => {}); });
 const session = chrome.storage.session, store = chrome.storage.local;
 
 async function ownerKey() {
@@ -144,14 +159,18 @@ async function apiPost(path, body) {
   if (!r.ok) throw new Error((d.error && d.error.message) || `Request failed (HTTP ${r.status}).`);
   return d;
 }
-async function currentTab(windowId) {
+// The tab the agent works on: the panel's own tab when it has one (where.tabId), else the active tab.
+async function currentTab(where) {
+  const w = typeof where === 'object' && where ? where : { windowId: where };
+  if (w.tabId) return chrome.tabs.get(w.tabId).catch(() => null);
+  const windowId = w.windowId;
   const [t] = await chrome.tabs.query(windowId ? { active: true, windowId } : { active: true, lastFocusedWindow: true });
   return t || null;
 }
 const BLOCKED = /^(chrome|edge|about|devtools|view-source|chrome-extension):|^https:\/\/(chrome\.google\.com\/webstore|chromewebstore\.google\.com)/i;
 
-async function readCurrentTab(windowId) {
-  const tab = await currentTab(windowId);
+async function readCurrentTab(where) {
+  const tab = await currentTab(where);
   if (!tab) return { error: 'No open tab.' };
   // Without access to a tab, Chrome hides its URL too.
   if (!tab.url) return { error: 'No permission to read this tab. Click the Open Verse Ai icon while on the page, or turn on "Read any tab" in Settings.' };
@@ -182,13 +201,13 @@ async function readCurrentTab(windowId) {
   }
 }
 
-async function docIdOrCurrent(args, windowId) {
+async function docIdOrCurrent(args, where) {
   if (args.doc_id) {
     const id = OVAGDocs.docIdFrom(String(args.doc_id)) || String(args.doc_id);
     if (!/^[a-zA-Z0-9_-]{20,}$/.test(id)) throw new Error('That is not a Google Doc id.');
     return id;
   }
-  const tab = await currentTab(windowId);
+  const tab = await currentTab(where);
   const id = tab && OVAGDocs.docIdFrom(tab.url);
   if (!id) throw new Error('No Google Doc is open in this tab. Give a doc_id from search_docs.');
   return id;
@@ -206,8 +225,8 @@ async function settle(tabId, ms = 8000) {
   }
 }
 const NO_ACCESS = 'No permission to use this tab. Click the Open Verse Ai icon while on the page, or turn on "Read any tab" in Settings.';
-async function usableTab(windowId) {
-  const tab = await currentTab(windowId);
+async function usableTab(where) {
+  const tab = await currentTab(where);
   if (!tab || !tab.url) return { error: NO_ACCESS };
   if (BLOCKED.test(tab.url)) return { error: "Chrome doesn't let extensions use this page (Chrome settings, extensions or the Web Store)." };
   return { tab };
@@ -215,7 +234,7 @@ async function usableTab(windowId) {
 const inPage = async (tabId, func, args) => (await chrome.scripting.executeScript({ target: { tabId }, func, args }))[0].result;
 
 async function listControls(a, ctx) {
-  const { tab, error } = await usableTab(ctx.windowId);
+  const { tab, error } = await usableTab(ctx);
   if (error) return { error };
   const t = (await settle(tab.id, 5000)) || tab;
   const r = await inPage(t.id, OVAPage.listControls, [MAX_CONTROLS, String(a.filter || '').slice(0, 60)]);
@@ -233,9 +252,10 @@ async function pageAction(call, ctx) {
     if (v && !(await ctx.confirm(v))) return { error: 'The user said no: the tab was not opened.' };
     const t = await chrome.tabs.create({ url: new URL(a.url).href, active: true, windowId: ctx.windowId || undefined });
     ctx.navigated = true;
+    if (ctx.tabId) { ctx.tabId = t.id; await settle(t.id); } // keep working in the tab it just opened
     return { done: true, opened: true, url: a.url, tab_id: t.id, note: 'Opened and switched to the new tab. Call list_controls or read_current_tab to work on it.' };
   }
-  const { tab, error } = await usableTab(ctx.windowId);
+  const { tab, error } = await usableTab(ctx);
   if (error) return { error };
   if (!ctx.controlsFor || ctx.controlsFor.tabId !== tab.id || ctx.controlsFor.url !== tab.url) return { error: 'The page changed since the last list (or none was made). Call list_controls first, then use its numbers.' };
   const info = await inPage(tab.id, OVAPage.controlInfo, [Number(a.ref)]);
@@ -253,7 +273,7 @@ async function pageAction(call, ctx) {
   if (r && r.error) return { error: r.error };
   ctx.acted = true;
   const after = (await settle(tab.id)) || tab;
-  const now = (await currentTab(ctx.windowId)) || after;
+  const now = (await currentTab(ctx)) || after;
   const changed = now.id !== tab.id || now.url !== tab.url;
   if (changed) ctx.controlsFor = null;
   // Validation messages the action brought up (required question, invalid email…), so the agent fixes them.
@@ -271,8 +291,9 @@ async function pageAction(call, ctx) {
 
 // look_at_page: a screenshot of the visible part of the tab, read by the vision model (/v1/vision).
 async function lookAtPage(a, ctx) {
-  const { tab, error } = await usableTab(ctx.windowId);
+  const { tab, error } = await usableTab(ctx);
   if (error) return { error };
+  if (!tab.active) return { error: "That tab isn't on screen right now, so I can't look at it. Switch back to it and ask again." };
   let image;
   try { image = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 70 }); }
   catch (e) { return { error: /permission|activeTab|<all_urls>/i.test(String(e && e.message)) ? NO_ACCESS : 'Could not take a screenshot of this tab: ' + String((e && e.message) || e).slice(0, 150) }; }
@@ -294,9 +315,9 @@ async function runClientTool(call, ctx) {
   const a = call.args || {};
   try {
     switch (call.name) {
-      case 'read_current_tab': return await readCurrentTab(ctx.windowId);
+      case 'read_current_tab': return await readCurrentTab(ctx);
       case 'edit_page': {
-        const tab = await currentTab(ctx.windowId);
+        const tab = await currentTab(ctx);
         if (!tab || !tab.url) return { error: 'No permission to edit this tab. Click the Open Verse Ai icon while on the page, or turn on "Read any tab" in Settings.' };
         if (BLOCKED.test(tab.url)) return { error: "Chrome doesn't let extensions change this page." };
         const request = String(a.request || '').replace(/\s+/g, ' ').trim().slice(0, 2000);
@@ -324,7 +345,7 @@ async function runClientTool(call, ctx) {
         return { docs: (d.files || []).map((f) => ({ doc_id: f.id, title: f.name, modified: f.modifiedTime, url: f.webViewLink })) };
       }
       case 'read_doc': {
-        const id = await docIdOrCurrent(a, ctx.windowId);
+        const id = await docIdOrCurrent(a, ctx);
         const doc = await getDoc(id);
         const text = OVAGDocs.flatten(doc).text;
         return { doc_id: id, title: doc.title, url: `https://docs.google.com/document/d/${id}/edit`, text: text.slice(0, MAX_DOC_CHARS), cut: text.length > MAX_DOC_CHARS };
@@ -335,7 +356,7 @@ async function runClientTool(call, ctx) {
         return { created: true, doc_id: doc.documentId, title: doc.title, url: `https://docs.google.com/document/d/${doc.documentId}/edit` };
       }
       case 'edit_doc': {
-        const id = await docIdOrCurrent(a, ctx.windowId);
+        const id = await docIdOrCurrent(a, ctx);
         const doc = await getDoc(id);
         const requests = OVAAgent.editRequests(OVAGDocs.flatten(doc), a);
         const q = OVAAgent.confirmFor(call, ctx.steps, doc.title);
@@ -355,13 +376,13 @@ async function clientTools() {
 }
 
 // One user turn: call /v1/agent until it answers, running the tools it asks for in between.
-async function runAgent({ messages, windowId, model, skill }, post, confirm) {
+async function runAgent({ messages, windowId, tabId, model, skill }, post, confirm) {
   const { profile = '' } = await store.get('profile');
   const steps = [];
-  const tab = await currentTab(windowId);
+  const tab = await currentTab({ windowId, tabId });
   const tabInfo = tab && !BLOCKED.test(tab.url || '') ? { title: tab.title || '', url: tab.url || '' } : undefined;
   let tools = await clientTools();
-  const ctx = { windowId, steps, confirm, skill, edited: null, controlsFor: null, acted: false, navigated: false };
+  const ctx = { windowId, tabId: Number(tabId) || null, steps, confirm, skill, edited: null, controlsFor: null, acted: false, navigated: false };
   for (let i = 0; i < MAX_AGENT_REQUESTS; i++) {
     const body = () => ({ messages, steps, client_tools: tools, profile, ...(tabInfo ? { tab: tabInfo } : {}), ...(model ? { model } : {}), ...(skill ? { skill } : {}) });
     let r;
