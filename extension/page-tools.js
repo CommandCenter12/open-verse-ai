@@ -141,7 +141,8 @@
   function listControls(max, filter) {
     document.querySelectorAll('[data-ova-ctl]').forEach((e) => e.removeAttribute('data-ova-ctl'));
     const SEL = 'a[href],button,input,textarea,select,summary,[role=button],[role=tab],[role=link],[role=menuitem],[role=menuitemcheckbox],' +
-      '[role=menuitemradio],[role=checkbox],[role=radio],[role=switch],[role=option],[role=combobox],[role=treeitem],[aria-expanded],[aria-haspopup],' +
+      '[role=menuitemradio],[role=checkbox],[role=radio],[role=switch],[role=option],[role=combobox],[role=listbox],[role=textbox],[role=searchbox],' +
+      '[role=spinbutton],[role=slider],[role=treeitem],[aria-expanded],[aria-haspopup],' +
       '[contenteditable=""],[contenteditable=true],[onclick],[tabindex="0"]';
     const SECRET = /pass(word|code)?|pwd|cc-|card|cvv|cvc|csc|security.?code|iban|routing|account.?num|ssn|social.?sec|one-time-code|otp|pin\b/i;
     const words = String(filter || '').toLowerCase().split(/\s+/).filter(Boolean);
@@ -178,7 +179,8 @@
       if (group) {
         const lg = group.querySelector('legend');
         const by = group.getAttribute('aria-labelledby');
-        const t = clean((lg && lg.innerText) || group.getAttribute('aria-label') || (by && document.getElementById(by) && document.getElementById(by).innerText), 140);
+        const byText = by ? by.split(/\s+/).map((i) => document.getElementById(i)).filter(Boolean).map((x) => x.innerText).join(' ') : '';
+        const t = clean((lg && lg.innerText) || group.getAttribute('aria-label') || byText, 140);
         if (t && t !== label) return t;
       }
       // A blank inside a sentence: the sentence, with ___ where the boxes are.
@@ -206,6 +208,8 @@
       if (out.length >= max) break;
       if (seen.has(el) || el.closest('[data-ova-box]') || el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
       if (el.matches('input[type=hidden]')) continue;
+      // The editable inside a role=textbox we already listed: typing into the wrapper reaches it.
+      if (el.parentElement && el.parentElement.closest('[role=textbox][data-ova-ctl]')) continue;
       // Skip a wrapper whose only job is to hold a control we already listed.
       if (el.matches('[tabindex="0"],[onclick]') && el.querySelector('a[href],button,input,select,textarea')) continue;
       const r = el.getBoundingClientRect();
@@ -224,6 +228,9 @@
       id++;
       el.setAttribute('data-ova-ctl', String(id));
       const c = { ref: id, kind, label };
+      if (role && role !== kind) c.role = role;
+      // Where it is on screen (viewport px: x, y, width, height), for look_at_page and the cursor.
+      c.box = [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)];
       const where = contextOf(el, label);
       if (where) c.context = where;
       if (role === 'combobox' || el.hasAttribute('aria-haspopup') || (tag === 'input' && el.closest('[class*="select" i],[class*="dropdown" i]'))) {
@@ -237,9 +244,18 @@
       else if (tag === 'select') { c.value = clean(el.selectedOptions[0] && el.selectedOptions[0].text, 60); c.options = [...el.options].slice(0, 25).map((o) => clean(o.text, 40)); }
       else if (['checkbox', 'radio'].includes(type) || ['checkbox', 'radio', 'switch', 'menuitemcheckbox'].includes(role)) c.checked = type ? el.checked : el.getAttribute('aria-checked') === 'true';
       else if (tag === 'input' || tag === 'textarea') { if (el.value) c.value = clean(el.value, 80); }
+      else if (el.isContentEditable || ['textbox', 'searchbox', 'spinbutton', 'slider'].includes(role)) {
+        const v = el.getAttribute('aria-valuetext') || el.getAttribute('aria-valuenow') || el.innerText;
+        if (clean(v)) c.value = clean(v, 80);
+      } else if (role === 'listbox') {
+        const opts = [...el.querySelectorAll('[role=option]')];
+        c.options = opts.slice(0, 25).map((o) => clean(o.innerText || o.getAttribute('aria-label'), 40));
+        const sel = opts.filter((o) => o.getAttribute('aria-selected') === 'true').map((o) => clean(o.innerText, 40));
+        if (sel.length) c.value = sel.join(', ');
+      }
       if (el.hasAttribute('aria-expanded')) c.expanded = el.getAttribute('aria-expanded') === 'true';
       if (tag === 'summary' && el.parentElement && el.parentElement.tagName === 'DETAILS') c.expanded = el.parentElement.open;
-      if (role === 'tab' && el.hasAttribute('aria-selected')) c.selected = el.getAttribute('aria-selected') === 'true';
+      if (['tab', 'option', 'treeitem', 'gridcell'].includes(role) && el.hasAttribute('aria-selected')) c.selected = el.getAttribute('aria-selected') === 'true';
       if (tag === 'a') { try { const u = new URL(el.href, location.href); c.to = u.host === location.host ? u.pathname.slice(0, 80) : u.host; } catch { /* skip */ } }
       if (!(r.bottom > 0 && r.top < vh)) c.offscreen = true;
       if (el.getAttribute('aria-invalid') === 'true' || (el.willValidate && el.value && !el.checkValidity())) {
@@ -302,7 +318,7 @@
   // one other way if it didn't. Events are the ones a real click or typing would fire, so React/Vue
   // pages (including custom "Select..." menus) notice the change.
   async function doControl(a) {
-    const el = a.ref ? document.querySelector(`[data-ova-ctl="${Number(a.ref)}"]`) : null;
+    const el = (a.__el instanceof Element && a.__el) || (a.ref ? document.querySelector(`[data-ova-ctl="${Number(a.ref)}"]`) : null);
     if (!el) return { error: 'That control is gone (the page changed). Call list_controls again.' };
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     const norm = (t) => String(t || '').replace(/\s+/g, ' ').trim().toLowerCase();
@@ -394,22 +410,38 @@
         if (isChecked(el) !== want || a.action === 'choose' && !el.matches('input,[role=radio],[role=checkbox],[role=switch],[role=option],[role=menuitemradio]')) clickOn(el);
         await wait(150);
         if (isChecked(el) !== want && el.matches('input') && el.labels && el.labels[0]) { clickOn(el.labels[0]); await wait(150); }
+        if (isChecked(el) !== want && !el.matches('input')) {
+          // Retry once the way a keyboard user would: focus it and press Space; then try its inner content.
+          el.focus(); press(el, ' ', 'Space'); await wait(150);
+          if (isChecked(el) !== want && el.firstElementChild) { clickOn(el.firstElementChild); await wait(150); }
+        }
         const verifiable = el.matches('input[type=checkbox],input[type=radio],[role=radio],[role=checkbox],[role=switch],[role=option],[role=menuitemradio]');
         return { ok: true, checked: isChecked(el), verified: verifiable ? isChecked(el) === want : undefined };
       }
       case 'type': {
+        // A role=textbox wrapper (custom editors): type into the real field or editable inside it.
+        const field = el.matches('input,textarea') || el.isContentEditable ? el
+          : el.querySelector('input:not([type=hidden]),textarea,[contenteditable=""],[contenteditable=true]');
+        if (field && field !== el) return doControl({ ...a, ref: undefined, __el: field });
         if (el.matches('input,textarea')) {
-          el.focus(); setValue(el, text);
+          clickOn(el); el.focus(); setValue(el, text);
           if (el.value !== text) { el.select && el.select(); document.execCommand('insertText', false, text); }
+          if (el.value !== text) { await wait(120); el.focus(); setValue(el, text); } // retry once (a page that reset it)
           el.blur(); // many forms validate and save on blur
           await wait(100);
           return { ok: true, verified: el.value === text, value_now: el.value.slice(0, 120) };
         }
         if (el.isContentEditable) {
-          el.focus(); document.execCommand('selectAll', false); document.execCommand('insertText', false, text);
+          clickOn(el); el.focus(); document.execCommand('selectAll', false); document.execCommand('insertText', false, text);
+          const took = () => norm(el.innerText).includes(norm(text).slice(0, 60));
+          if (!took()) { // retry once by setting the text directly
+            el.textContent = text;
+            el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+          }
+          el.dispatchEvent(new Event('change', { bubbles: true }));
           el.blur();
           await wait(100);
-          return { ok: true, verified: norm(el.innerText).includes(norm(text).slice(0, 60)) };
+          return { ok: true, verified: took() };
         }
         return { error: "That isn't a text field. For a dropdown use select; for a choice use choose." };
       }
@@ -421,6 +453,17 @@
           if (!o) return { error: `No option "${text}". Options: ${[...el.options].slice(0, 20).map((x) => x.text.trim()).join(', ')}` };
           el.focus(); setValue(el, o.value); el.blur();
           return { ok: true, chosen: o.text.trim(), verified: el.value === o.value };
+        }
+        // A listbox (options always showing): click the matching option inside it and check it is selected.
+        if (el.matches('[role=listbox]')) {
+          const opts = [...el.querySelectorAll('[role=option]')];
+          const o = opts.find((x) => norm(x.innerText || x.getAttribute('aria-label')) === want) || opts.find((x) => norm(x.innerText || x.getAttribute('aria-label')).includes(want));
+          if (!o) return { error: `No option "${text}". Options: ${opts.slice(0, 20).map((x) => x.innerText.trim()).join(', ')}` };
+          const sel = () => o.getAttribute('aria-selected') === 'true' || o.getAttribute('aria-checked') === 'true';
+          o.scrollIntoView({ block: 'nearest' });
+          await cursorAt(o); clickOn(o); await wait(200);
+          if (!sel()) { o.focus(); press(o, 'Enter'); await wait(200); }
+          return { ok: true, chosen: o.innerText.trim(), verified: sel() };
         }
         // Custom dropdown: open it, find the option in the menu that appears, click it, check it shows.
         const OPT = '[role=option],[role=menuitem],[role=menuitemradio],[role=listbox] li,[class*="option" i],[class*="menu" i] li,[class*="dropdown" i] li';
