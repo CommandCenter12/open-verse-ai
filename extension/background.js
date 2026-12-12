@@ -233,7 +233,7 @@ async function runClientTool(call, ctx) {
       }
       case 'create_doc': {
         const doc = await docsFetch('', { method: 'POST', body: JSON.stringify({ title: String(a.title || 'Untitled').slice(0, 200) }) });
-        if (a.text) await batch(doc.documentId, [{ insertText: { location: { index: 1 }, text: String(a.text).slice(0, 50000) } }]);
+        if (a.text) await batch(doc.documentId, OVAAgent.formattedInsert(String(a.text).slice(0, 50000), 1).requests);
         return { created: true, doc_id: doc.documentId, title: doc.title, url: `https://docs.google.com/document/d/${doc.documentId}/edit` };
       }
       case 'edit_doc': {

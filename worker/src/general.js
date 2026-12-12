@@ -239,7 +239,7 @@ export function skillBlock(skill) {
   if (!skill) return '';
   return [
     '',
-    `The user turned on their saved skill "${skill.name}". Follow its instructions for this answer, including the format and length it asks for, as long as they don't conflict with the rules above:`,
+    `The user turned on their saved skill "${skill.name}". It sets HOW you write: follow its instructions for tone, voice, wording, reading level, length and format (headings, lists, structure) in everything you write this turn, both your answer and any text you put into a document or page (edit_doc, create_doc, edit_page requests). Follow it as long as it doesn't conflict with the rules above:`,
     '<skill>',
     String(skill.instructions).replace(/<(\/?)\s*skill\b/gi, '<$1 skill'),
     '</skill>',
