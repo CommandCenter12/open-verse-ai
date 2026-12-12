@@ -208,7 +208,7 @@
   };
   const ACTIONS = { click: 'Clicking', type: 'Typing into', select: 'Choosing in', choose: 'Picking', check: 'Ticking', uncheck: 'Unticking', submit: 'Submitting', press_enter: 'Pressing Enter in', scroll: 'Scrolling to' };
   const label = (name, args = {}) => name === 'page_action'
-    ? (args.action === 'open_tab' ? `Opening ${String(args.url || 'a tab').slice(0, 60)}` : `${ACTIONS[args.action] || 'Using'} #${Number(args.ref) || '?'}`)
+    ? (Array.isArray(args.actions) ? `Filling in ${args.actions.length} field${args.actions.length === 1 ? '' : 's'}` : args.action === 'scroll' && !args.ref ? `Scrolling ${args.direction || 'down'}` : args.action === 'open_tab' ? `Opening ${String(args.url || 'a tab').slice(0, 60)}` : `${ACTIONS[args.action] || 'Using'} #${Number(args.ref) || '?'}`)
     : (LABELS[name] || name) + (name === 'web_search' && args.query ? `: ${String(args.query).slice(0, 60)}` : name === 'search_docs' && args.query ? `: ${String(args.query).slice(0, 60)}` : '');
 
   root.OVAAgent = { UNTRUSTED, tainted, driveQuery, editRequests, formattedInsert, parseMarkdown, confirmFor, confirmDocPlan, confirmAction, pageKey, label, BIG_EDIT_CHARS };

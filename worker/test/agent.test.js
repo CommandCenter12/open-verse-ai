@@ -177,3 +177,22 @@ test('ask_user ends the turn with a question instead of guessing personal detail
   assert.ok(calls[0].input.tools.some((t) => t.name === 'ask_user'));
   assert.match(calls[0].input.messages[0].content, /Never guess or make up personal details/);
 });
+
+test('fill requests answered only in chat are sent back once to act on the page', async () => {
+  const { DB, calls, call } = setup([text('Name: Sam\nColour: Blue'), toolCall('list_controls')]);
+  const owner = await key(DB, 'owner');
+  const r = await call(owner, '/v1/agent', ask('fill in this form with my details', { model: 'qwen' }));
+  assert.equal(r.status, 200);
+  assert.equal(r.body.done, false);
+  assert.equal(r.body.calls[0].name, 'list_controls');
+  assert.match(calls[1].input.messages[0].content, /ON THE PAGE/);
+  const pa = calls[0].input.tools.find((t) => t.name === 'page_action').parameters.properties;
+  assert.equal(pa.actions.type, 'array');
+  assert.deepEqual(pa.direction.enum, ['down', 'up', 'top', 'bottom']);
+  // A plain question is not a fill request.
+  const s2 = setup([text('Paris.')]);
+  const o2 = await key(s2.DB, 'owner');
+  const r2 = await s2.call(o2, '/v1/agent', ask('what is the capital of France?', { model: 'qwen' }));
+  assert.equal(r2.body.answer, 'Paris.');
+  assert.equal(s2.calls.length, 1);
+});

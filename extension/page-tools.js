@@ -249,7 +249,13 @@
       if (el.form && el.form.getAttribute('action')) { try { c.form_to = new URL(el.form.action, location.href).host; } catch { /* skip */ } }
       out.push(c);
     }
-    return { title: document.title, url: location.href, controls: out, more: out.length >= max };
+    const below = out.filter((c) => c.offscreen && document.querySelector(`[data-ova-ctl="${c.ref}"]`).getBoundingClientRect().top >= vh).length;
+    const doc = document.scrollingElement || document.documentElement;
+    return {
+      title: document.title, url: location.href, controls: out, more: out.length >= max,
+      offscreen_below: below, offscreen_above: out.filter((c) => c.offscreen).length - below,
+      page_continues_below: doc.scrollTop + window.innerHeight < doc.scrollHeight - 4,
+    };
   }
 
   // What a numbered control is, so the extension can decide whether to ask the user first.
@@ -283,7 +289,44 @@
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     const norm = (t) => String(t || '').replace(/\s+/g, ' ').trim().toLowerCase();
     const visible = (x) => { const r = x.getBoundingClientRect(); const cs = getComputedStyle(x); return r.width > 1 && r.height > 1 && cs.visibility !== 'hidden' && cs.display !== 'none'; };
-    try { el.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch { /* old Chrome */ }
+    // A visible cursor that glides to each control and pulses when it acts, so you can follow along.
+    const cursorAt = async (node, pulse = true) => {
+      let c = document.getElementById('ov-agent-cursor');
+      if (!c) {
+        c = document.createElement('div');
+        c.id = 'ov-agent-cursor';
+        c.setAttribute('data-ova-box', '');
+        c.style.cssText = 'all:initial;position:fixed;left:0;top:0;width:22px;height:22px;margin:-11px 0 0 -11px;border-radius:50%;box-sizing:border-box;' +
+          'background:rgba(47,122,245,.30);border:2px solid #2f7af5;box-shadow:0 0 0 2px #fff,0 2px 8px rgba(0,0,0,.35);z-index:2147483647;pointer-events:none;' +
+          'opacity:0;transform:translate(-60px,-60px);transition:transform 160ms ease-out,opacity 250ms ease-out;';
+        document.documentElement.appendChild(c);
+      }
+      const r = node.getBoundingClientRect();
+      const x = Math.round(r.left + r.width / 2), y = Math.round(r.top + r.height / 2);
+      c.style.opacity = '1';
+      c.style.transform = `translate(${x}px,${y}px)`;
+      clearTimeout(globalThis.__ovaCursorFade);
+      globalThis.__ovaCursorFade = setTimeout(() => { c.style.opacity = '0'; }, 1600);
+      await wait(170);
+      if (!pulse) return;
+      const ring = document.createElement('div');
+      ring.setAttribute('data-ova-box', '');
+      ring.style.cssText = `all:initial;position:fixed;left:${x}px;top:${y}px;width:12px;height:12px;margin:-6px 0 0 -6px;box-sizing:border-box;border:2px solid #2f7af5;` +
+        'border-radius:50%;z-index:2147483647;pointer-events:none;opacity:1;transform:scale(1);transition:transform 420ms ease-out,opacity 420ms ease-out;';
+      document.documentElement.appendChild(ring);
+      requestAnimationFrame(() => { ring.style.transform = 'scale(4)'; ring.style.opacity = '0'; });
+      setTimeout(() => ring.remove(), 480);
+    };
+    // Smooth-scroll the control to the middle of the screen and wait until it stops moving.
+    const bringIntoView = async (node) => {
+      const r0 = node.getBoundingClientRect();
+      if (r0.top >= 40 && r0.bottom <= window.innerHeight - 40) return;
+      try { node.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch { node.scrollIntoView(); }
+      let last = null;
+      for (let i = 0; i < 12; i++) { await wait(60); const t = node.getBoundingClientRect().top; if (last !== null && Math.abs(t - last) < 1) break; last = t; }
+    };
+    await bringIntoView(el);
+    if (a.action !== 'scroll') await cursorAt(el); else await cursorAt(el, false);
     const setValue = (node, v) => {
       const proto = node instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : node instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
       Object.getOwnPropertyDescriptor(proto, 'value').set.call(node, v);
@@ -321,11 +364,13 @@
         if (el.matches('input,textarea')) {
           el.focus(); setValue(el, text);
           if (el.value !== text) { el.select && el.select(); document.execCommand('insertText', false, text); }
+          el.blur(); // many forms validate and save on blur
           await wait(100);
           return { ok: true, verified: el.value === text, value_now: el.value.slice(0, 120) };
         }
         if (el.isContentEditable) {
           el.focus(); document.execCommand('selectAll', false); document.execCommand('insertText', false, text);
+          el.blur();
           await wait(100);
           return { ok: true, verified: norm(el.innerText).includes(norm(text).slice(0, 60)) };
         }
@@ -337,7 +382,7 @@
         if (el.matches('select')) {
           const o = [...el.options].find((x) => norm(x.text) === want) || [...el.options].find((x) => norm(x.text).includes(want) || norm(x.value) === want);
           if (!o) return { error: `No option "${text}". Options: ${[...el.options].slice(0, 20).map((x) => x.text.trim()).join(', ')}` };
-          setValue(el, o.value);
+          el.focus(); setValue(el, o.value); el.blur();
           return { ok: true, chosen: o.text.trim(), verified: el.value === o.value };
         }
         // Custom dropdown: open it, find the option in the menu that appears, click it, check it shows.
@@ -361,10 +406,12 @@
           press(el, 'Escape', 'Escape');
           return { error: `Couldn't find "${text}" in that menu.${list.length ? ' Options showing: ' + list.join(', ') : ' No menu opened: try click, then list_controls.'}` }; }
         const chosen = opt.innerText.trim();
+        await cursorAt(opt);
         clickOn(opt);
         await wait(300);
         let ok = shown().includes(norm(chosen));
         if (!ok && el.matches('input')) { el.focus(); setValue(el, chosen); await wait(300); press(el, 'Enter'); await wait(300); ok = shown().includes(norm(chosen)); }
+        if (el.matches('input,textarea')) el.blur();
         return { ok: true, chosen, verified: ok, shows_now: (box.innerText || el.value || '').replace(/\s+/g, ' ').trim().slice(0, 80) };
       }
       case 'press_enter': { el.focus(); press(el, 'Enter'); return { ok: true }; }
@@ -420,5 +467,27 @@
     return out.filter((e) => e.message !== 'Marked as invalid' || !out.some((o) => o !== e && o.ref === e.ref)).slice(0, 20);
   }
 
-  root.OVAPage = { collectElements, applyActions, undoLast, readGoogleDocText, listControls, controlInfo, doControl, formErrors };
+  // page_action "scroll" without a control: down / up a screen, or to the top / bottom. Pages that
+  // scroll inside a panel instead of the window (many apps, Google Forms in some layouts) scroll that panel.
+  async function scrollPage(direction) {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const doc = document.scrollingElement || document.documentElement;
+    let box = doc;
+    if (doc.scrollHeight <= window.innerHeight + 4) {
+      let best = null;
+      for (const x of document.querySelectorAll('body *')) {
+        if (x.scrollHeight > x.clientHeight + 40 && x.clientHeight > 200 && /(auto|scroll)/.test(getComputedStyle(x).overflowY) && (!best || x.clientHeight > best.clientHeight)) best = x;
+      }
+      if (best) box = best;
+    }
+    const view = box === doc ? window.innerHeight : box.clientHeight;
+    const to = { down: box.scrollTop + view * 0.85, up: box.scrollTop - view * 0.85, top: 0, bottom: box.scrollHeight }[direction];
+    if (to === undefined) return { error: 'direction must be down, up, top or bottom' };
+    (box === doc ? window : box).scrollTo({ top: to, behavior: 'smooth' });
+    let last = -1;
+    for (let i = 0; i < 15; i++) { await wait(60); if (Math.abs(box.scrollTop - last) < 1) break; last = box.scrollTop; }
+    return { ok: true, at_top: box.scrollTop <= 2, at_bottom: box.scrollTop + view >= box.scrollHeight - 4 };
+  }
+
+  root.OVAPage = { collectElements, applyActions, undoLast, readGoogleDocText, listControls, controlInfo, doControl, formErrors, scrollPage };
 })(typeof self !== 'undefined' ? self : globalThis);

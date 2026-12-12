@@ -243,9 +243,15 @@ async function listControls(a, ctx) {
   return { ...r, note: 'Use page_action with a ref number. Refs stay valid until the page changes.' };
 }
 
-async function pageAction(call, ctx) {
-  const a = call.args || {};
+const MAX_BATCH = 25, BATCH_STEP_MS = 120;
+const pageNote = (errors, r, changed) => errors.length ? 'The form shows errors (form_errors). Fix those fields (their ref numbers are given when known), then try again. If you cannot tell what is wanted, ask the user.'
+  : r && r.verified === false ? "It didn't take: the page doesn't show the new value. Try another way (select, choose, or click then list_controls), or look_at_page to see why."
+  : changed ? 'The page changed: call list_controls (or read_current_tab) before the next action.' : 'Same page. Call list_controls again if the click opened something new (a menu, box or dialog).';
+
+// One action on the panel's tab. fast: a step inside a batch (short pause instead of waiting for the page).
+async function oneAction(a, ctx, fast) {
   const action = String(a.action || '');
+  const call = { name: 'page_action', args: a };
   if (action === 'open_tab') {
     const v = OVAAgent.confirmAction(call, null, ctx.steps);
     if (v && v.refuse) return { error: v.refuse };
@@ -253,10 +259,14 @@ async function pageAction(call, ctx) {
     const t = await chrome.tabs.create({ url: new URL(a.url).href, active: true, windowId: ctx.windowId || undefined });
     ctx.navigated = true;
     if (ctx.tabId) { ctx.tabId = t.id; await settle(t.id); } // keep working in the tab it just opened
-    return { done: true, opened: true, url: a.url, tab_id: t.id, note: 'Opened and switched to the new tab. Call list_controls or read_current_tab to work on it.' };
+    return { done: true, opened: true, url: a.url, tab_id: t.id, page_changed: true, note: 'Opened and switched to the new tab. Call list_controls or read_current_tab to work on it.' };
   }
   const { tab, error } = await usableTab(ctx);
   if (error) return { error };
+  if (action === 'scroll' && !a.ref) {
+    const r = await inPage(tab.id, OVAPage.scrollPage, [String(a.direction || a.text || 'down').toLowerCase()]);
+    return r.error ? { error: r.error } : { done: true, action, direction: a.direction || 'down', ...r, note: 'Call list_controls to see what is on screen now.' };
+  }
   if (!ctx.controlsFor || ctx.controlsFor.tabId !== tab.id || ctx.controlsFor.url !== tab.url) return { error: 'The page changed since the last list (or none was made). Call list_controls first, then use its numbers.' };
   const info = await inPage(tab.id, OVAPage.controlInfo, [Number(a.ref)]);
   if (!info) return { error: `No control #${a.ref} on this page. Call list_controls again.` };
@@ -270,22 +280,51 @@ async function pageAction(call, ctx) {
     if (!/Frame|removed|closed|navigat|No tab/i.test(String((e && e.message) || e))) throw e;
     r = { ok: true };
   }
-  if (r && r.error) return { error: r.error };
+  if (r && r.error) return { error: r.error, ref: a.ref };
   ctx.acted = true;
-  const after = (await settle(tab.id)) || tab;
-  const now = (await currentTab(ctx)) || after;
+  let now;
+  if (fast) { await sleep(BATCH_STEP_MS); now = (await currentTab(ctx)) || tab; if (now.url !== tab.url) now = (await settle(now.id)) || now; }
+  else { const after = (await settle(tab.id)) || tab; now = (await currentTab(ctx)) || after; }
   const changed = now.id !== tab.id || now.url !== tab.url;
   if (changed) ctx.controlsFor = null;
-  // Validation messages the action brought up (required question, invalid email…), so the agent fixes them.
+  return { done: true, action, ref: a.ref, control: info.label || info.tag, ...r, url: now.url, title: now.title, page_changed: changed, _tab: now.id };
+}
+
+// page_action: one action, or a batch ("actions": [...]) run in order with a short visible pause between
+// steps, so a whole form fills in one round trip. A batch stops at the first error, "no", or page change.
+async function pageAction(call, ctx) {
+  const a = call.args || {};
+  const batch = Array.isArray(a.actions) && a.actions.length ? a.actions.slice(0, MAX_BATCH) : null;
+  if (!batch) {
+    const r = await oneAction(a, ctx, false);
+    if (r.error || r.opened || r.direction) return r;
+    let errors = [];
+    if (!r.page_changed) { try { errors = await inPage(r._tab, OVAPage.formErrors, []); } catch { /* page busy */ } }
+    delete r._tab;
+    return { ...(errors.length ? { form_errors: errors } : {}), ...r, note: pageNote(errors, r, r.page_changed) };
+  }
+  const results = [];
+  let stopped = null, lastTab = null;
+  for (const step of batch) {
+    if (!step || typeof step !== 'object') { stopped = 'A batch step was not an object.'; break; }
+    if (step.action === 'open_tab') { stopped = 'open_tab can\'t be part of a batch: call it on its own.'; break; }
+    const r = await oneAction(step, ctx, true);
+    if (r._tab) lastTab = r._tab;
+    delete r._tab;
+    results.push(r);
+    if (r.error) { stopped = `Stopped at step ${results.length}: ${r.error}`; break; }
+    if (r.page_changed) { stopped = `The page changed after step ${results.length}; the rest were not run.`; break; }
+  }
   let errors = [];
-  if (!changed) { try { errors = await inPage(tab.id, OVAPage.formErrors, []); } catch { /* page busy */ } }
+  if (lastTab && !results.some((r) => r.page_changed)) { try { errors = await inPage(lastTab, OVAPage.formErrors, []); } catch { /* page busy */ } }
+  const unverified = results.filter((r) => r.verified === false).map((r) => r.ref);
   return {
+    done: !stopped, ran: results.length, of: batch.length, results,
+    ...(unverified.length ? { not_verified: unverified } : {}),
     ...(errors.length ? { form_errors: errors } : {}),
-    done: true, action, control: info.label || info.tag, ...r, url: now.url, title: now.title,
-    page_changed: changed,
-    note: errors.length ? 'The form shows errors (form_errors). Fix those fields (their ref numbers are given when known), then try again. If you cannot tell what is wanted, ask the user.'
-      : r && r.verified === false ? "It didn't take: the page doesn't show the new value. Try another way (select, choose, or click then list_controls), or look_at_page to see why."
-      : changed ? 'The page changed: call list_controls (or read_current_tab) before the next action.' : 'Same page. Call list_controls again if the click opened something new (a menu, box or dialog).',
+    ...(stopped ? { stopped, ...(results.some((r) => r.error) ? { error: stopped } : {}) } : {}),
+    note: errors.length ? pageNote(errors) : unverified.length ? `Steps for ${unverified.map((x) => '#' + x).join(', ')} didn't take: try those another way.`
+      : stopped ? 'Call list_controls, then carry on from where it stopped.' : 'All steps done. Check the form_errors (none means none showed), then continue.',
   };
 }
 

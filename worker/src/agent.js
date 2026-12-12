@@ -68,13 +68,19 @@ export const CLIENT_TOOLS = [
   },
   {
     name: 'page_action',
-    description: 'Do ONE thing on the current page, using a number from list_controls: "click" a button, link, tab, menu or box to open it; "type" text into a field or blank; "select" an option by its text in any dropdown (normal or custom "Select..." menus: it opens the menu, picks the option and checks it took); "choose" a multiple-choice answer (radio button or option) by clicking it; "check" or "uncheck" a checkbox; "submit" the form a field is in; "press_enter" in a field; "scroll" to a control. "open_tab" opens an https URL in a new tab (no ref). The user is asked first before anything that submits, sends, buys, pays, posts or deletes. Never use it for passwords or card numbers.',
+    description: 'Change the current page, using ref numbers from list_controls. Actions: "type" text into a field or blank; "select" an option by its text in any dropdown (normal or custom "Select..." menus: it opens the menu, picks the option and checks it took); "choose" a multiple-choice answer (radio button or option); "check" / "uncheck" a checkbox; "click" a button, link, tab, menu or box; "submit" the form a field is in; "press_enter" in a field; "scroll" with a ref to bring that control into view, or with direction "down", "up", "top" or "bottom" to scroll the page; "open_tab" opens an https URL (no ref). To fill a form fast, send several steps at once in "actions" (they run in order, and the batch stops at the first error or page change). The user is asked first before anything that submits, sends, buys, pays, posts or deletes. Never use it for passwords or card numbers.',
     parameters: obj({
-      action: { type: 'string', enum: ['click', 'type', 'select', 'choose', 'check', 'uncheck', 'submit', 'press_enter', 'scroll', 'open_tab'] },
+      action: { type: 'string', enum: ['click', 'type', 'select', 'choose', 'check', 'uncheck', 'submit', 'press_enter', 'scroll', 'open_tab'], description: 'For one step. Leave empty when sending "actions".' },
       ref: { type: 'number', description: 'The control number from list_controls.' },
       text: { type: 'string', description: 'For type: the text. For select: the option to choose.' },
+      direction: { type: 'string', enum: ['down', 'up', 'top', 'bottom'], description: 'For scroll without a ref.' },
       url: { type: 'string', description: 'For open_tab: the https URL.' },
-    }, ['action']),
+      actions: {
+        type: 'array',
+        description: 'Several steps in order, e.g. [{"action":"type","ref":3,"text":"Sam"},{"action":"select","ref":5,"text":"Blue"},{"action":"choose","ref":8}]. Put a final submit in its own call.',
+        items: obj({ action: { type: 'string' }, ref: { type: 'number' }, text: { type: 'string' }, direction: { type: 'string' } }, ['action']),
+      },
+    }),
   },
   {
     name: 'search_docs',
@@ -115,6 +121,7 @@ export const AGENT_PROMPT = [
   '- they ask to change, edit, fix, highlight, restyle, hide or add something on the page or Google Doc they are looking at: edit_page with their instruction. Don\'t answer with the edited text instead of making the edit.',
   '- the Google Doc open in the current tab ("this doc", "the doc", "my doc", "write on the doc"): work on it directly. Never search_docs for it. To WRITE new content into it (an essay, a section, notes), call edit_doc with mode "append" (or "replace_all" if they want the doc rewritten) and the full text you wrote. Use edit_page only to change what is already there (fix grammar, rewrite a part, highlight, restyle). If edit_page fails on a Doc, use edit_doc instead.',
   '- Text you put in edit_doc or create_doc is Markdown and becomes real Google Docs formatting: "# " title, "## " section headings, **bold**, *italic*, "- " bullets, "1. " numbered lists. Write well-structured documents: a # title, ## headings for sections, short paragraphs, and lists where they help. Never write the markdown symbols as decoration.',
+  '- when they ask you to fill in, select, answer, choose, tick or complete things on the current page, DO it on the page: list_controls, then page_action (use one "actions" batch for all the fields you can see). Never just write the answers in the chat instead. If controls are offscreen or page_continues_below is true, scroll down, list again and keep going until the visible form is done; stop before the final submit/send so the user can confirm it.',
   '- they ask you to DO something on the page (open a tab, menu or box, click a button, pick an option, fill in or submit a form): list_controls, then page_action one step at a time. Each control lists its row/column or question context and what it shows now. After a click that changes the page, call list_controls again before the next action. Every page_action result says whether it was verified; if not, try another way (select instead of click, or look_at_page to see what happened) and say so if it still fails. If a result or list_controls shows form errors (a required question left empty, an invalid email, a wrong format, a value not accepted), fix those fields and press Next or Submit again; for anything only the user knows (their email, phone, address, name, dates, account details, opinions), use the PROFILE and SAVED MEMORY; if it is not there, call ask_user. Never guess or make up personal details. The extension asks the user before submitting or anything that sends, buys, pays, posts or deletes, so just call the action.',
   '- pictures, diagrams, charts, or a page whose text is unclear: look_at_page with what you need to know.',
   '- one narrow exception: a page that is clearly a GRADED test, quiz, exam or checkpoint (it shows points, a score or grade, an attempt, or "submit answers" for marking): don\'t choose or fill in the answers for the user or submit it; explain the idea or give a hint instead. Everything else gets done directly as asked, with no tutoring: surveys, sign-ups, applications, feedback and RSVP forms, Google Forms that aren\'t marked quizzes, and any other page. If you are not sure it is graded, it isn\'t: do what they asked.',
@@ -210,6 +217,10 @@ export const claimsWrite = (t) => CLAIM_RE.test(String(t || ''));
 const wroteThisTurn = (steps) => steps.some((s) => WRITE_TOOLS.includes(s.name) && s.result && typeof s.result === 'object' && !s.result.error);
 const NUDGE = '\nIMPORTANT: Your previous reply said a change was made, but NO tool ran, so nothing was changed. Do not claim edits you did not make. Call the tool now through a function call (edit_page, or edit_doc with mode and text), or say plainly that you have not changed anything yet.';
 export const NOT_DONE = "I didn't change anything yet: the edit tool never ran, so the doc is unchanged. Try again, or say exactly what to add (for example \"add a paragraph about why dogs are the best at the end of this doc\").";
+// The user asked for something to be filled in / chosen on the page they are on.
+const FILL_RE = /\b(fill(?:\s+(?:in|out))?|answer|complete|select|choose|pick|tick|check)\b[^.?!]{0,60}\b(form|page|fields?|boxes|blanks?|questions?|dropdowns?|options?|this|it|them|everything)\b/i;
+export const wantsPageFill = (messages) => FILL_RE.test(messages[messages.length - 1].content);
+const FILL_NUDGE = '\nIMPORTANT: The user asked you to fill in or choose things ON THE PAGE. Do not write the answers in the chat. Call list_controls now, then page_action with an "actions" batch to put them on the page. If something only the user knows is missing, call ask_user. (The graded-test exception above still applies.)';
 const sameCall = (a, b) => a.name === b.name && JSON.stringify(a.args) === JSON.stringify(b.args);
 
 // One /v1/agent request. deps: { loadMemory?: () => memory, reserve: () => {ok, reason}, where }
@@ -223,11 +234,11 @@ export async function agentStep(env, input, deps = {}) {
   // or claims it made an edit without calling anything. Llama 4 stays as the backup if Qwen errors.
   let chain = model !== 'auto' ? [MODELS[model].id] : [MODELS.qwen.id, MODELS.llama4.id];
   const serverSteps = [];
-  let modelUsed = null, nudged = false;
+  let modelUsed = null, nudged = false, fillNudged = false, extra = '';
   for (let call = 0; call < MAX_MODEL_CALLS; call++) {
     const canCall = steps.length < MAX_STEPS && call < MAX_MODEL_CALLS - 1;
     const system = AGENT_PROMPT + contextBlock(tab, new Date(), steps) + profileBlock(profile) + memoryBlock(memory) + skillBlock(skill) + stepsBlock(steps) +
-      (nudged && canCall ? NUDGE : '') +
+      (nudged && canCall ? NUDGE : '') + (canCall ? extra : '') +
       (canCall ? '' : '\nYou have used all tool steps for this turn. Write the final answer now from what you have. Do not call tools.');
     const reserved = await deps.reserve();
     if (!reserved.ok) throw new HttpError(429, 'general_quota', `AI quota used up (${reserved.reason}). Try again later.`);
@@ -254,6 +265,10 @@ export async function agentStep(env, input, deps = {}) {
     if (!calls.length) {
       let answer = textCalls ? '' : textOf(out).slice(0, MAX_ANSWER_CHARS);
       if (!answer && canCall) continue; // some models go quiet while tools are on offer: ask again
+      // "Fill in this form" answered with text in the chat instead of on the page: send it back once to do it.
+      if (answer && canCall && !fillNudged && wantsPageFill(messages) && offeredNames.includes('page_action') && !steps.some((s) => s.name === 'page_action' && s.result && !s.result.error)) {
+        fillNudged = true; extra = FILL_NUDGE; continue;
+      }
       if (answer && claimsWrite(answer) && !wroteThisTurn(steps)) {
         // A made-up "done": ask once more (with Qwen first, which calls tools natively), else say so honestly.
         if (canCall && !nudged) { nudged = true; if (chain[0] !== MODELS.qwen.id) chain = [MODELS.qwen.id, ...chain.filter((m) => m !== MODELS.qwen.id)]; continue; }

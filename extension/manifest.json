@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Open Verse Ai",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "Your Open Verse Ai agent in a side panel: reads and acts on the page you're on, remembers you and works in Google Docs.",
   "action": {
     "default_title": "Open Open Verse Ai",

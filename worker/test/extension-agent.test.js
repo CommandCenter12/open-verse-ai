@@ -114,3 +114,8 @@ test('labels for the new page tools', () => {
   assert.equal(A.label('look_at_page'), 'Looking at the screen');
   assert.ok(A.tainted([{ name: 'look_at_page' }]));
 });
+
+test('labels for batches and page scrolls', () => {
+  assert.equal(A.label('page_action', { actions: [{}, {}, {}] }), 'Filling in 3 fields');
+  assert.equal(A.label('page_action', { action: 'scroll', direction: 'bottom' }), 'Scrolling bottom');
+});
