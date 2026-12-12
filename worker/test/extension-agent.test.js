@@ -75,3 +75,36 @@ test('plain text is still inserted as-is; replace_text drops markdown symbols', 
   assert.equal(A.parseMarkdown('Price is 5 * 3 = 15')[0].text, 'Price is 5 * 3 = 15');
   assert.equal(A.parseMarkdown('snake_case_name here')[0].spans.length, 0);
 });
+
+test('page actions: risky clicks and submits need a click, secrets are refused', () => {
+  const call = (action, extra = {}) => ({ name: 'page_action', args: { action, ref: 3, ...extra } });
+  const info = (o) => ({ tag: 'button', type: '', label: 'Next', host: 'example.com', in_form: false, submits: false, secret: false, ...o });
+  assert.equal(A.confirmAction(call('click'), info(), []), null);
+  assert.equal(A.confirmAction(call('click'), info({ label: 'Show more' }), [{ name: 'list_controls' }]), null);
+  assert.match(A.confirmAction(call('click'), info({ label: 'Place order' }), []).title, /Click "Place order" on example.com/);
+  assert.ok(A.confirmAction(call('click'), info({ label: 'Delete account' }), []));
+  assert.ok(A.confirmAction(call('click'), info({ label: 'Go', submits: true, in_form: true }), []));
+  assert.match(A.confirmAction(call('submit'), info({ in_form: true }), []).title, /Submit the form/);
+  assert.ok(A.confirmAction(call('press_enter'), info({ tag: 'input', in_form: true }), []));
+  assert.equal(A.confirmAction(call('press_enter'), info({ tag: 'input' }), []), null);
+  assert.equal(A.confirmAction(call('type', { text: 'hi' }), info({ tag: 'input', label: 'Email' }), []), null);
+  assert.match(A.confirmAction(call('type', { text: 'x' }), info({ tag: 'input', secret: true }), []).refuse, /passwords/);
+  assert.match(A.confirmAction(call('open_tab', { url: 'http://x.com' }), null, []).refuse, /https/);
+  assert.match(A.confirmAction(call('open_tab', { url: 'nope' }), null, []).refuse, /https/);
+  assert.equal(A.confirmAction(call('open_tab', { url: 'https://x.com' }), null, []), null);
+  assert.ok(A.confirmAction(call('open_tab', { url: 'https://x.com/?q=1' }), null, [{ name: 'read_current_tab' }]));
+  assert.ok(A.tainted([{ name: 'list_controls' }]));
+  assert.equal(A.label('page_action', { action: 'click', ref: 4 }), 'Clicking #4');
+});
+
+test('chat page key: same Google Doc stays, new link or new doc is a new page', () => {
+  const doc = 'https://docs.google.com/document/d/1AbCdEfGhIjKlMnOpQrStUvWxYz012345';
+  assert.equal(A.pageKey(doc + '/edit'), A.pageKey(doc + '/edit?tab=t.0#heading=h.1'));
+  assert.equal(A.pageKey(doc + '/edit'), A.pageKey('https://docs.google.com/document/u/1/d/1AbCdEfGhIjKlMnOpQrStUvWxYz012345/preview'));
+  assert.notEqual(A.pageKey(doc + '/edit'), A.pageKey('https://docs.google.com/document/create'));
+  assert.notEqual(A.pageKey(doc + '/edit'), A.pageKey('https://docs.google.com/document/d/9ZyXwVuTsRqPoNmLkJiHgFeDcBa98765/edit'));
+  assert.equal(A.pageKey('https://site.com/a/#top'), A.pageKey('https://site.com/a'));
+  assert.equal(A.pageKey('https://site.com/a?utm_source=x&id=2'), A.pageKey('https://site.com/a?id=2'));
+  assert.notEqual(A.pageKey('https://www.youtube.com/watch?v=1'), A.pageKey('https://www.youtube.com/watch?v=2'));
+  assert.notEqual(A.pageKey('https://site.com/a'), A.pageKey('https://site.com/b'));
+});

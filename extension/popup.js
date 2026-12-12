@@ -81,7 +81,7 @@
     if (why) { $('#page').classList.add('blocked'); $('#page-title').textContent = why; }
     renderChips();
   }
-  const refreshTab = async () => { if (!$('#main').hidden) showTab(await activeTab()); };
+  const refreshTab = async () => { if (!$('#main').hidden) { const t = await activeTab(); showTab(t); await newPageCheck(t); } };
   chrome.tabs.onActivated.addListener(refreshTab);
   chrome.tabs.onUpdated.addListener((id, info) => { if (tabNow && id === tabNow.id && (info.title || info.url)) refreshTab(); });
 
@@ -106,8 +106,26 @@
   const MAX_TURNS = 20;
   let chat = [], running = false, pendingConfirm = null;
   const chatKey = async () => 'agentChat:' + (await chrome.windows.getCurrent()).id;
-  async function loadChat() { const k = await chatKey(); chat = (await session.get(k))[k] || []; renderChat(); }
-  async function saveChat() { await session.set({ [await chatKey()]: chat.slice(-MAX_TURNS) }); }
+  // The chat belongs to one page: moving to a different page (another link, a new doc, another tab)
+  // starts a fresh chat. The same Google Doc stays the same page (see OVAAgent.pageKey). Pages the
+  // agent itself opened or clicked through to keep the chat they came from.
+  let chatPage = null;
+  async function loadChat() {
+    const k = await chatKey(), s = (await session.get([k, k + ':page']));
+    chat = s[k] || []; chatPage = s[k + ':page'] || null;
+    renderChat(); await newPageCheck(tabNow);
+  }
+  async function saveChat() { const k = await chatKey(); await session.set({ [k]: chat.slice(-MAX_TURNS), [k + ':page']: chatPage }); }
+  async function newPageCheck(tab) {
+    if (running || !tab || !tab.url) return;
+    const key = OVAAgent.pageKey(tab.url);
+    if (!chat.length) { chatPage = key; return; }
+    if (chatPage && key === chatPage) return;
+    if (!chatPage) { chatPage = key; await saveChat(); return; }
+    chat = []; chatPage = key; await saveChat(); renderChat();
+    $('#edit-result').hidden = true; undoTab = null;
+    status('New page, so I started a fresh chat.');
+  }
   function sourcesHtml(list) {
     const ok = (list || []).filter((x) => /^https:\/\//.test(x.url)).slice(0, 6);
     return ok.length ? 'Sources: ' + ok.map((x) => `<a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer">${esc(String(x.title || x.url).slice(0, 60))}</a>`).join(' · ') : '';
@@ -140,13 +158,14 @@
   }
   $('#confirm-yes').addEventListener('click', () => answerConfirm(true));
   $('#confirm-no').addEventListener('click', () => answerConfirm(false));
-  $('#new-chat').addEventListener('click', async () => { if (running) return; chat = []; await saveChat(); renderChat(); status(''); });
+  $('#new-chat').addEventListener('click', async () => { if (running) return; chat = []; chatPage = tabNow && tabNow.url ? OVAAgent.pageKey(tabNow.url) : null; await saveChat(); renderChat(); status(''); });
   async function agentTurn(raw) {
     const { skill, question } = pickSkill(raw.trim());
     const text = question.trim();
     if (!text) return status('Type a message or tap a button.', 'err');
     if (text.length > 4000) return status('Messages can be up to 4,000 characters.', 'err');
     if (running) return;
+    if (!chat.length && tabNow && tabNow.url) chatPage = OVAAgent.pageKey(tabNow.url);
     running = true; $('#ask').disabled = true; $('#question').value = '';
     chat.push({ role: 'user', content: text }); renderChat(); $('#edit-result').hidden = true;
     const stepsEl = document.createElement('div'); stepsEl.className = 'steps';
@@ -162,7 +181,10 @@
         stepsEl.append(line); $('#chat').scrollTop = $('#chat').scrollHeight; status(m.running ? m.label + '…' : 'Thinking…');
       } else if (m.type === 'confirm') { status('Waiting for you to confirm…'); askConfirm(m, port); }
       else if (m.type === 'done') {
-        chat.push({ role: 'assistant', content: m.answer || 'No answer.', sources: m.sources, model: m.model, steps: m.steps }); status(''); await finish(); renderChat();
+        chat.push({ role: 'assistant', content: m.answer || 'No answer.', sources: m.sources, model: m.model, steps: m.steps }); status('');
+        // Where the agent's own clicks ended up counts as this chat's page now.
+        if (m.acted) { const t = await activeTab(); if (t && t.url) { chatPage = OVAAgent.pageKey(t.url); showTab(t); } }
+        await finish(); renderChat();
         if (m.edited && m.edited.web) { undoTab = m.edited.tabId; $('#edit-summary').textContent = 'Changed this page.'; $('#edit-meta').textContent = 'Only on your screen until the page reloads.'; $('#undo').hidden = false; $('#edit-result').hidden = false; }
       }
       else if (m.type === 'error') { chat.pop(); status(m.error, 'err'); $('#question').value = raw; await finish(); renderChat(); if (/Unlock again|Locked/.test(m.error)) { await session.remove(['key', 'at']); showLocked(); } }

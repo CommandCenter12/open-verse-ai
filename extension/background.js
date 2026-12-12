@@ -8,7 +8,7 @@ const DOCS_API = 'https://docs.googleapis.com/v1/documents/';
 // Docs: read and edit your Docs. Drive metadata (read-only): find a Doc by its title (search_docs).
 const SCOPE = 'https://www.googleapis.com/auth/documents https://www.googleapis.com/auth/drive.metadata.readonly';
 const DRIVE_API = 'https://www.googleapis.com/drive/v3/files';
-const MAX_TAB_CHARS = 15000, MAX_AGENT_REQUESTS = 8;
+const MAX_TAB_CHARS = 15000, MAX_AGENT_REQUESTS = 12, MAX_CONTROLS = 150;
 
 // Clicking the toolbar icon (or ⌘⇧O) opens the side panel.
 const panelOnClick = () => chrome.sidePanel && chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
@@ -194,6 +194,75 @@ async function docIdOrCurrent(args, windowId) {
   return id;
 }
 
+// ---------- page actions (list_controls / page_action) ----------
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function settle(tabId, ms = 8000) {
+  await sleep(700); // let the click's own scripts run (menus open, SPA routes change)
+  const until = Date.now() + ms;
+  for (;;) {
+    const t = await chrome.tabs.get(tabId).catch(() => null);
+    if (!t || t.status === 'complete' || Date.now() > until) return t;
+    await sleep(250);
+  }
+}
+const NO_ACCESS = 'No permission to use this tab. Click the Open Verse Ai icon while on the page, or turn on "Read any tab" in Settings.';
+async function usableTab(windowId) {
+  const tab = await currentTab(windowId);
+  if (!tab || !tab.url) return { error: NO_ACCESS };
+  if (BLOCKED.test(tab.url)) return { error: "Chrome doesn't let extensions use this page (Chrome settings, extensions or the Web Store)." };
+  return { tab };
+}
+const inPage = async (tabId, func, args) => (await chrome.scripting.executeScript({ target: { tabId }, func, args }))[0].result;
+
+async function listControls(a, ctx) {
+  const { tab, error } = await usableTab(ctx.windowId);
+  if (error) return { error };
+  const t = (await settle(tab.id, 5000)) || tab;
+  const r = await inPage(t.id, OVAPage.listControls, [MAX_CONTROLS, String(a.filter || '').slice(0, 60)]);
+  ctx.controlsFor = { tabId: t.id, url: t.url };
+  if (!r.controls.length) return { title: r.title, url: r.url, controls: [], note: a.filter ? 'Nothing matches that filter. Try without it.' : 'Nothing on this page can be clicked or filled.' };
+  return { ...r, note: 'Use page_action with a ref number. Refs stay valid until the page changes.' };
+}
+
+async function pageAction(call, ctx) {
+  const a = call.args || {};
+  const action = String(a.action || '');
+  if (action === 'open_tab') {
+    const v = OVAAgent.confirmAction(call, null, ctx.steps);
+    if (v && v.refuse) return { error: v.refuse };
+    if (v && !(await ctx.confirm(v))) return { error: 'The user said no: the tab was not opened.' };
+    const t = await chrome.tabs.create({ url: new URL(a.url).href, active: true, windowId: ctx.windowId || undefined });
+    ctx.navigated = true;
+    return { done: true, opened: true, url: a.url, tab_id: t.id, note: 'Opened and switched to the new tab. Call list_controls or read_current_tab to work on it.' };
+  }
+  const { tab, error } = await usableTab(ctx.windowId);
+  if (error) return { error };
+  if (!ctx.controlsFor || ctx.controlsFor.tabId !== tab.id || ctx.controlsFor.url !== tab.url) return { error: 'The page changed since the last list (or none was made). Call list_controls first, then use its numbers.' };
+  const info = await inPage(tab.id, OVAPage.controlInfo, [Number(a.ref)]);
+  if (!info) return { error: `No control #${a.ref} on this page. Call list_controls again.` };
+  const v = OVAAgent.confirmAction(call, info, ctx.steps);
+  if (v && v.refuse) return { error: v.refuse };
+  if (v && !(await ctx.confirm(v))) return { error: `The user said no: ${info.label ? `"${info.label}"` : 'it'} was not ${action === 'submit' ? 'submitted' : 'clicked'}.` };
+  let r;
+  try { r = await inPage(tab.id, OVAPage.doControl, [{ action, ref: Number(a.ref), text: String(a.text ?? '').slice(0, 5000) }]); }
+  catch (e) {
+    // A click that navigates can tear the page down before the script answers: that is a success.
+    if (!/Frame|removed|closed|navigat|No tab/i.test(String((e && e.message) || e))) throw e;
+    r = { ok: true };
+  }
+  if (r && r.error) return { error: r.error };
+  ctx.acted = true;
+  const after = (await settle(tab.id)) || tab;
+  const now = (await currentTab(ctx.windowId)) || after;
+  const changed = now.id !== tab.id || now.url !== tab.url;
+  if (changed) ctx.controlsFor = null;
+  return {
+    done: true, action, control: info.label || info.tag, ...r, url: now.url, title: now.title,
+    page_changed: changed,
+    note: changed ? 'The page changed: call list_controls (or read_current_tab) before the next action.' : 'Same page. Call list_controls again if the click opened something new (a menu, box or dialog).',
+  };
+}
+
 // Runs one tool the server handed back. ctx: { windowId, steps, confirm(question) → Promise<boolean> }
 async function runClientTool(call, ctx) {
   const a = call.args || {};
@@ -215,6 +284,8 @@ async function runClientTool(call, ctx) {
         ctx.edited = { tabId: tab.id, web: r.undo === 'web' && r.done > 0 };
         return { edited: true, summary: r.summary, changes_made: r.done, skipped: (r.failed || []).slice(0, 5), undo: r.undo === 'web' ? 'Undo button in the panel (until the page reloads)' : r.undo };
       }
+      case 'list_controls': return await listControls(a, ctx);
+      case 'page_action': return await pageAction(call, ctx);
       case 'save_memory': {
         const q = OVAAgent.confirmFor(call, ctx.steps);
         if (q && !(await ctx.confirm(q))) return { error: 'The user said no: not saved.' };
@@ -252,7 +323,7 @@ async function runClientTool(call, ctx) {
 
 // Tools the extension can offer right now (Docs tools only once Google sign-in is set up).
 async function clientTools() {
-  const base = ['read_current_tab', 'save_memory', 'edit_page'];
+  const base = ['read_current_tab', 'save_memory', 'edit_page', 'list_controls', 'page_action'];
   return (await googleToken()) ? [...base, 'search_docs', 'read_doc', 'create_doc', 'edit_doc'] : base;
 }
 
@@ -262,12 +333,22 @@ async function runAgent({ messages, windowId, model, skill }, post, confirm) {
   const steps = [];
   const tab = await currentTab(windowId);
   const tabInfo = tab && !BLOCKED.test(tab.url || '') ? { title: tab.title || '', url: tab.url || '' } : undefined;
-  const tools = await clientTools();
-  const ctx = { windowId, steps, confirm, skill, edited: null };
+  let tools = await clientTools();
+  const ctx = { windowId, steps, confirm, skill, edited: null, controlsFor: null, acted: false, navigated: false };
   for (let i = 0; i < MAX_AGENT_REQUESTS; i++) {
-    const r = await apiPost('/v1/agent', { messages, steps, client_tools: tools, profile, ...(tabInfo ? { tab: tabInfo } : {}), ...(model ? { model } : {}), ...(skill ? { skill } : {}) });
+    const body = () => ({ messages, steps, client_tools: tools, profile, ...(tabInfo ? { tab: tabInfo } : {}), ...(model ? { model } : {}), ...(skill ? { skill } : {}) });
+    let r;
+    try { r = await apiPost('/v1/agent', body()); }
+    catch (e) {
+      // An older Worker that doesn't know a newer tool yet: carry on with the tools it lists.
+      const m = String(e.message).match(/client_tools" may list only: (.+?)\.?$/);
+      if (!m) throw e;
+      const known = m[1].split(/,\s*/);
+      tools = tools.filter((t) => known.includes(t));
+      r = await apiPost('/v1/agent', body());
+    }
     for (const s of r.steps || []) { steps.push(s); post({ type: 'step', label: OVAAgent.label(s.name, s.args), error: Boolean(s.result && s.result.error) }); }
-    if (r.done) return { answer: r.answer, sources: r.sources || [], model: r.model, steps: steps.map((s) => s.name), edited: ctx.edited || null };
+    if (r.done) return { answer: r.answer, sources: r.sources || [], model: r.model, steps: steps.map((s) => s.name), edited: ctx.edited || null, acted: Boolean(ctx.acted || ctx.navigated) };
     for (const c of r.calls || []) {
       post({ type: 'step', label: OVAAgent.label(c.name, c.args), running: true });
       const result = await runClientTool(c, ctx);

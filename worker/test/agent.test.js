@@ -130,3 +130,10 @@ test('a turned-on skill goes into the agent prompt; a bad one is refused', async
   assert.match(calls[0].input.messages[0].content, /Essay coach[\s\S]*Keep my voice/);
   assert.equal((await call(owner, '/v1/agent', ask('x', { skill: { name: 'x' } }))).status, 400);
 });
+
+test('the extension may offer the page action tools', () => {
+  const v = validateAgent(ask('click the submit button', { steps: [{ name: 'list_controls', args: {}, result: { controls: [] } }, { name: 'page_action', args: { action: 'click', ref: 1 }, result: { done: true } }] }));
+  assert.ok(v.clientTools.includes('list_controls') && v.clientTools.includes('page_action'));
+  assert.equal(v.steps.length, 2);
+  assert.ok(MAX_STEPS >= 24);
+});

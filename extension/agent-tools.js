@@ -3,7 +3,7 @@
 (function (root) {
   // Tools whose results contain text someone else wrote (web pages, docs, search results).
   // After one of these ran in a turn, anything the agent writes needs the user's click.
-  const UNTRUSTED = new Set(['read_current_tab', 'read_doc', 'search_docs', 'web_search']);
+  const UNTRUSTED = new Set(['read_current_tab', 'read_doc', 'search_docs', 'web_search', 'list_controls']);
   const MAX_TEXT = 50000;
   const BIG_EDIT_CHARS = 2000;
 
@@ -163,13 +163,53 @@
     };
   }
 
+  // page_action: anything that could send, buy, post or delete something needs a click in the panel first.
+  // Typing into password, card or one-time-code fields is refused outright (the user types those).
+  const RISKY = /\b(submit|send|buy|purchase|pay|payment|order|checkout|check out|place|confirm|delete|remove|erase|post|publish|tweet|transfer|withdraw|deposit|sign ?up|register|subscribe|unsubscribe|book|reserve|donate|apply|save|log ?out|sign ?out|reply|share|invite|accept|agree|approve|decline|turn in|hand in|finish|complete|upload|install|uninstall|archive|trash|report|block|unfollow|grant|allow|authori[sz]e)\b/i;
+  function confirmAction(call, info, steps) {
+    const a = call.args || {};
+    const action = String(a.action || '');
+    if (action === 'open_tab') {
+      let u;
+      try { u = new URL(String(a.url || '')); } catch { return { refuse: 'open_tab needs a full https:// URL.' }; }
+      if (u.protocol !== 'https:') return { refuse: 'Only https links can be opened.' };
+      return tainted(steps) ? { title: 'Open this link in a new tab?', detail: u.href.slice(0, 300) } : null;
+    }
+    if (!info) return null;
+    const where = info.host ? ` on ${info.host}` : '';
+    const name = info.label ? `"${info.label.slice(0, 80)}"` : `this ${info.tag}`;
+    if ((action === 'type' || action === 'select') && info.secret) return { refuse: "I don't fill in passwords, card numbers or codes. Please type that one yourself." };
+    if (action === 'submit') return { title: `Submit the form${where}?`, detail: `Using ${name}${info.form_label ? ` (${info.form_label})` : ''}.` };
+    if (action === 'press_enter' && info.in_form) return { title: `Press Enter in ${name}${where}?`, detail: 'This may submit the form.' };
+    if (action === 'click' && (info.submits || RISKY.test(info.label || ''))) return { title: `Click ${name}${where}?`, detail: info.submits ? 'This sends the form.' : 'This could send, buy, post, save or delete something.' };
+    return null;
+  }
+
+  // Which "page" a URL is, for clearing the chat when you move to a different one. A Google Doc is
+  // the same page whatever comes after its id (/edit, #heading, ?tab=); elsewhere path + query count
+  // and the #fragment doesn't.
+  function pageKey(url) {
+    let u;
+    try { u = new URL(String(url || '')); } catch { return String(url || ''); }
+    const doc = u.host === 'docs.google.com' && u.pathname.match(/^\/(document|spreadsheets|presentation|forms)\/(?:u\/\d+\/)?d\/(?:e\/)?([a-zA-Z0-9_-]{20,})/);
+    if (doc) return `gdoc:${doc[1]}:${doc[2]}`;
+    const q = new URLSearchParams(u.search);
+    for (const k of [...q.keys()]) if (/^(utm_|fbclid$|gclid$|mc_|ref$|ref_src$|si$|feature$)/i.test(k)) q.delete(k);
+    q.sort();
+    const qs = q.toString();
+    return u.origin + (u.pathname.replace(/\/+$/, '') || '/') + (qs ? '?' + qs : '');
+  }
+
   // What the side panel shows while a tool runs.
   const LABELS = {
     read_current_tab: 'Reading this page', save_memory: 'Saving to memory', search_docs: 'Searching your Google Docs', read_doc: 'Reading the doc',
     create_doc: 'Creating a Google Doc', edit_doc: 'Editing the doc', edit_page: 'Editing this page', web_search: 'Searching the web', get_portfolio_status: 'Checking your portfolio',
-    get_stock_quote: 'Getting a quote', get_weather: 'Checking the weather', calculate: 'Calculating',
+    get_stock_quote: 'Getting a quote', get_weather: 'Checking the weather', calculate: 'Calculating', list_controls: 'Looking at the buttons and fields',
   };
-  const label = (name, args = {}) => (LABELS[name] || name) + (name === 'web_search' && args.query ? `: ${String(args.query).slice(0, 60)}` : name === 'search_docs' && args.query ? `: ${String(args.query).slice(0, 60)}` : '');
+  const ACTIONS = { click: 'Clicking', type: 'Typing into', select: 'Choosing in', check: 'Ticking', uncheck: 'Unticking', submit: 'Submitting', press_enter: 'Pressing Enter in', scroll: 'Scrolling to' };
+  const label = (name, args = {}) => name === 'page_action'
+    ? (args.action === 'open_tab' ? `Opening ${String(args.url || 'a tab').slice(0, 60)}` : `${ACTIONS[args.action] || 'Using'} #${Number(args.ref) || '?'}`)
+    : (LABELS[name] || name) + (name === 'web_search' && args.query ? `: ${String(args.query).slice(0, 60)}` : name === 'search_docs' && args.query ? `: ${String(args.query).slice(0, 60)}` : '');
 
-  root.OVAAgent = { UNTRUSTED, tainted, driveQuery, editRequests, formattedInsert, parseMarkdown, confirmFor, confirmDocPlan, label, BIG_EDIT_CHARS };
+  root.OVAAgent = { UNTRUSTED, tainted, driveQuery, editRequests, formattedInsert, parseMarkdown, confirmFor, confirmDocPlan, confirmAction, pageKey, label, BIG_EDIT_CHARS };
 })(typeof self !== 'undefined' ? self : globalThis);

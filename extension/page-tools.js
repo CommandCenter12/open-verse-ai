@@ -135,5 +135,148 @@
     return { title: document.title.replace(/ - Google Docs$/, ''), url: location.href, text: (await r.text()).replace(/^﻿/, '') };
   }
 
-  root.OVAPage = { collectElements, applyActions, undoLast, readGoogleDocText };
+  // ---------- page actions (list_controls / page_action) ----------
+  // Numbers what can be clicked or filled, as [data-ova-ctl]. Password, card and one-time-code fields
+  // are listed as (secret) so the AI knows they exist, but page_action never types into them.
+  function listControls(max, filter) {
+    document.querySelectorAll('[data-ova-ctl]').forEach((e) => e.removeAttribute('data-ova-ctl'));
+    const SEL = 'a[href],button,input,textarea,select,summary,[role=button],[role=tab],[role=link],[role=menuitem],[role=menuitemcheckbox],' +
+      '[role=menuitemradio],[role=checkbox],[role=radio],[role=switch],[role=option],[role=combobox],[role=treeitem],[aria-expanded],[aria-haspopup],' +
+      '[contenteditable=""],[contenteditable=true],[onclick],[tabindex="0"]';
+    const SECRET = /pass(word|code)?|pwd|cc-|card|cvv|cvc|csc|security.?code|iban|routing|account.?num|ssn|social.?sec|one-time-code|otp|pin\b/i;
+    const words = String(filter || '').toLowerCase().split(/\s+/).filter(Boolean);
+    const clean = (t, n = 120) => String(t || '').replace(/\s+/g, ' ').trim().slice(0, n);
+    const labelOf = (el) => {
+      const byId = el.id && document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+      const wrap = el.closest('label');
+      let wrapText = '';
+      if (wrap) { const c = wrap.cloneNode(true); c.querySelectorAll('select,option,textarea').forEach((x) => x.remove()); wrapText = c.textContent; }
+      const lab = el.getAttribute('aria-label') || (byId && byId.innerText) || wrapText.trim() ||
+        el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('alt') || '';
+      const ref = el.getAttribute('aria-labelledby');
+      const lb = ref ? ref.split(/\s+/).map((i) => document.getElementById(i)).filter(Boolean).map((x) => x.innerText).join(' ') : '';
+      return clean(lab || lb || (el.matches('input,textarea,select') ? el.name : el.innerText || el.value || el.textContent), 120);
+    };
+    const vh = window.innerHeight, out = [], seen = new Set();
+    let id = 0;
+    for (const el of document.querySelectorAll(SEL)) {
+      if (out.length >= max) break;
+      if (seen.has(el) || el.closest('[data-ova-box]') || el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+      if (el.matches('input[type=hidden]')) continue;
+      // Skip a wrapper whose only job is to hold a control we already listed.
+      if (el.matches('[tabindex="0"],[onclick]') && el.querySelector('a[href],button,input,select,textarea')) continue;
+      const r = el.getBoundingClientRect();
+      const cs = getComputedStyle(el);
+      const hiddenInput = el.matches('input[type=checkbox],input[type=radio]') && (r.width < 2 || cs.opacity === '0');
+      if (!hiddenInput && (r.width < 2 || r.height < 2 || cs.visibility === 'hidden' || cs.display === 'none')) continue;
+      const tag = el.tagName.toLowerCase();
+      const type = (el.getAttribute('type') || '').toLowerCase();
+      const role = el.getAttribute('role') || '';
+      const kind = tag === 'a' ? 'link' : tag === 'select' ? 'dropdown' : tag === 'textarea' ? 'text box' :
+        tag === 'input' ? (['checkbox', 'radio'].includes(type) ? type : ['submit', 'button', 'reset', 'image'].includes(type) ? 'button' : 'field:' + (type || 'text')) :
+        el.isContentEditable ? 'text box' : role || (tag === 'summary' || tag === 'details' ? 'expandable' : tag === 'button' ? 'button' : 'clickable');
+      const label = labelOf(el);
+      if (words.length && !words.every((w) => (label + ' ' + kind).toLowerCase().includes(w))) continue;
+      seen.add(el);
+      id++;
+      el.setAttribute('data-ova-ctl', String(id));
+      const c = { ref: id, kind, label };
+      const auto = el.getAttribute('autocomplete') || '';
+      const secret = type === 'password' || SECRET.test(auto) || (tag === 'input' && SECRET.test(`${el.name} ${el.id} ${label}`));
+      if (secret) c.secret = true;
+      else if (tag === 'select') { c.value = clean(el.selectedOptions[0] && el.selectedOptions[0].text, 60); c.options = [...el.options].slice(0, 25).map((o) => clean(o.text, 40)); }
+      else if (['checkbox', 'radio'].includes(type) || ['checkbox', 'radio', 'switch', 'menuitemcheckbox'].includes(role)) c.checked = type ? el.checked : el.getAttribute('aria-checked') === 'true';
+      else if (tag === 'input' || tag === 'textarea') { if (el.value) c.value = clean(el.value, 80); }
+      if (el.hasAttribute('aria-expanded')) c.expanded = el.getAttribute('aria-expanded') === 'true';
+      if (tag === 'summary' && el.parentElement && el.parentElement.tagName === 'DETAILS') c.expanded = el.parentElement.open;
+      if (role === 'tab' && el.hasAttribute('aria-selected')) c.selected = el.getAttribute('aria-selected') === 'true';
+      if (tag === 'a') { try { const u = new URL(el.href, location.href); c.to = u.host === location.host ? u.pathname.slice(0, 80) : u.host; } catch { /* skip */ } }
+      if (!(r.bottom > 0 && r.top < vh)) c.offscreen = true;
+      if (el.form && el.form.getAttribute('action')) { try { c.form_to = new URL(el.form.action, location.href).host; } catch { /* skip */ } }
+      out.push(c);
+    }
+    return { title: document.title, url: location.href, controls: out, more: out.length >= max };
+  }
+
+  // What a numbered control is, so the extension can decide whether to ask the user first.
+  function controlInfo(ref) {
+    const el = document.querySelector(`[data-ova-ctl="${Number(ref)}"]`);
+    if (!el) return null;
+    const type = (el.getAttribute('type') || '').toLowerCase();
+    const SECRET = /pass(word|code)?|pwd|cc-|card|cvv|cvc|csc|security.?code|iban|routing|account.?num|ssn|social.?sec|one-time-code|otp|pin\b/i;
+    const byId = el.id && document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+    const wrap = el.closest('label');
+    let wrapText = '';
+    if (wrap) { const c = wrap.cloneNode(true); c.querySelectorAll('select,option,textarea').forEach((x) => x.remove()); wrapText = c.textContent; }
+    const label = String(el.getAttribute('aria-label') || (byId && byId.innerText) || wrapText.trim() || el.getAttribute('placeholder') ||
+      (el.matches('input,textarea,select') ? '' : el.innerText) || el.value || el.getAttribute('title') || el.name || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+    const form = el.form || el.closest('form');
+    return {
+      tag: el.tagName.toLowerCase(), type, label,
+      secret: type === 'password' || SECRET.test(el.getAttribute('autocomplete') || '') || (el.matches('input') && SECRET.test(`${el.name} ${el.id} ${label}`)),
+      submits: (el.matches('button') && (!type || type === 'submit') && Boolean(form)) || (el.matches('input') && ['submit', 'image'].includes(type)),
+      in_form: Boolean(form), form_label: form ? String(form.getAttribute('aria-label') || form.getAttribute('name') || '').slice(0, 60) : '',
+      host: location.host,
+    };
+  }
+
+  // Does one action on a numbered control. Events are the ones a real click or typing would fire,
+  // so React/Vue pages notice the change.
+  function doControl(a) {
+    const el = a.ref ? document.querySelector(`[data-ova-ctl="${Number(a.ref)}"]`) : null;
+    if (!el) return { error: 'That control is gone (the page changed). Call list_controls again.' };
+    try { el.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch { /* old Chrome */ }
+    const setValue = (v) => {
+      const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, v);
+      el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    const fire = (type) => el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: window }));
+    const click = () => { el.focus({ preventScroll: true }); fire('pointerdown'); fire('mousedown'); fire('pointerup'); fire('mouseup'); el.click(); };
+    const text = String(a.text ?? '');
+    switch (a.action) {
+      case 'scroll': return { ok: true };
+      case 'click':
+        click();
+        if (el.tagName === 'SUMMARY' && el.parentElement && el.parentElement.tagName === 'DETAILS') return { ok: true, expanded: el.parentElement.open };
+        return { ok: true };
+      case 'check': case 'uncheck': {
+        const want = a.action === 'check';
+        const now = 'checked' in el && el.matches('input') ? el.checked : el.getAttribute('aria-checked') === 'true';
+        if (now !== want) click();
+        return { ok: true, checked: want };
+      }
+      case 'type': {
+        el.focus();
+        if (el.matches('input,textarea')) setValue(text);
+        else if (el.isContentEditable) { document.execCommand('selectAll', false); document.execCommand('insertText', false, text); }
+        else return { error: "That isn't a text field." };
+        return { ok: true };
+      }
+      case 'select': {
+        if (el.matches('select')) {
+          const want = text.trim().toLowerCase();
+          const o = [...el.options].find((x) => x.text.trim().toLowerCase() === want) || [...el.options].find((x) => x.text.toLowerCase().includes(want) || x.value.toLowerCase() === want);
+          if (!o) return { error: `No option "${text}". Options: ${[...el.options].slice(0, 20).map((x) => x.text.trim()).join(', ')}` };
+          setValue(o.value); return { ok: true, chosen: o.text.trim() };
+        }
+        click(); return { ok: true, note: 'Opened it. Call list_controls to see the options, then click one.' };
+      }
+      case 'press_enter': {
+        el.focus();
+        for (const type of ['keydown', 'keypress', 'keyup']) el.dispatchEvent(new KeyboardEvent(type, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+        return { ok: true };
+      }
+      case 'submit': {
+        const form = el.form || el.closest('form');
+        if (!form) { click(); return { ok: true, note: 'Not inside a form: clicked it instead.' }; }
+        const by = el.form === form && el.matches('button:not([type]),button[type=submit],input[type=submit],input[type=image]') ? el : undefined;
+        if (form.requestSubmit) form.requestSubmit(by); else form.submit();
+        return { ok: true };
+      }
+    }
+    return { error: `Unknown action ${a.action}` };
+  }
+
+  root.OVAPage = { collectElements, applyActions, undoLast, readGoogleDocText, listControls, controlInfo, doControl };
 })(typeof self !== 'undefined' ? self : globalThis);
