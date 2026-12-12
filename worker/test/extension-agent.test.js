@@ -119,3 +119,13 @@ test('labels for batches and page scrolls', () => {
   assert.equal(A.label('page_action', { actions: [{}, {}, {}] }), 'Filling in 3 fields');
   assert.equal(A.label('page_action', { action: 'scroll', direction: 'bottom' }), 'Scrolling bottom');
 });
+
+test('AI usage: summed over a turn and shown as one compact line', () => {
+  let u = A.addUsage(null, { model: 'Llama 3.3 70B', models: ['Llama 3.3 70B'], calls: 1, total_tokens: 820, ai_today: 7, ai_limit: 400 });
+  u = A.addUsage(u, { model: 'Nemotron 3.5 Super VL', models: ['Nemotron 3.5 Super VL'], calls: 2, total_tokens: 3400, ai_today: 9, ai_limit: 400 });
+  u = A.addUsage(u, undefined); // an older Worker sends no usage
+  assert.equal(u.calls, 3);
+  assert.equal(A.usageLine(u), 'Llama 3.3 70B + Nemotron 3.5 Super VL · 3 AI calls · 4.2k tokens · today 9/400');
+  assert.equal(A.usageLine(null), '');
+  assert.equal(A.usageLine(A.addUsage(null, { model: 'Llama 3.3 70B', calls: 1 })), 'Llama 3.3 70B · 1 AI call');
+});

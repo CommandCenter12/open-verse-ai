@@ -229,9 +229,48 @@ const sameCall = (a, b) => a.name === b.name && JSON.stringify(a.args) === JSON.
 const REQUEST_BUDGET_MS = 70000;
 const FIRST_TRY_TIMEOUT_MS = 15000;  // a model with a backup behind it: a slow one is dropped quickly
 const MODEL_TIMEOUT_MS = 30000;      // the last model in the chain
-const FAST_MAX_TOKENS = 2048;        // browser-action turns (page tools on offer), except for Qwen
+const FAST_MAX_TOKENS = 2048;        // Llama 3.3 on browser-action turns (page tools on offer)
+const VL_TIMEOUT_MS = 40000;         // Nemotron VL on NVIDIA's API: slower, but it is the detail model
 const MIN_CALL_MS = 8000;            // don't start a model call with less time than this left
 const PAGE_TOOLS = ['list_controls', 'page_action', 'read_current_tab'];
+
+// (Imported here, not at the top, so the prompt lines above keep their line numbers.)
+import { nemotronConfigured, nemotronVLModel, NEMOTRON_VL } from './nemotron.js';
+
+// Turns that need sight or detail go to the vision model: pictures, charts and screenshots, a
+// look_at_page this turn, or a big form or table (20+ controls, or controls placed by row/column).
+const DETAIL_RE = /\b(images?|pictures?|photos?|screenshots?|diagrams?|charts?|graphs?|figures?|maps?|icons?|logos?|visual\w*|colou?rs?|tables?|grids?|spreadsheets?|matrix|what do you see|look at)\b/i;
+export function wantsDetail(messages, steps = []) {
+  if (DETAIL_RE.test(messages[messages.length - 1].content)) return true;
+  if (steps.some((s) => s.name === 'look_at_page')) return true;
+  const lists = steps.filter((s) => s.name === 'list_controls' && s.result && Array.isArray(s.result.controls));
+  const last = lists[lists.length - 1];
+  if (!last) return false;
+  const ctl = last.result.controls;
+  return ctl.length >= 20 || ctl.filter((c) => typeof c.context === 'string' && c.context.includes(' / ')).length >= 4;
+}
+
+// Token counts the model APIs report (Workers AI and NVIDIA both return OpenAI-style usage).
+function countUsage(used, model, out) {
+  used.calls++;
+  used.models.add(model);
+  const u = (out && (out.usage || (out.result && out.result.usage))) || {};
+  used.prompt_tokens += Number(u.prompt_tokens) || 0;
+  used.completion_tokens += Number(u.completion_tokens) || 0;
+}
+function usageOut(used, modelUsed, vl) {
+  const name = (id) => (id && id === vl ? NEMOTRON_VL.name : modelName(id));
+  return {
+    model: name(modelUsed),
+    provider: modelUsed && modelUsed === vl ? 'NVIDIA' : 'Workers AI',
+    models: [...used.models].map(name),
+    calls: used.calls,
+    prompt_tokens: used.prompt_tokens,
+    completion_tokens: used.completion_tokens,
+    total_tokens: used.prompt_tokens + used.completion_tokens,
+    ...(used.ai_today != null ? { ai_today: used.ai_today, ai_limit: used.ai_limit } : {}),
+  };
+}
 
 // One /v1/agent request. deps: { loadMemory?: () => memory, reserve: () => {ok, reason}, where }
 export async function agentStep(env, input, deps = {}) {
@@ -240,15 +279,19 @@ export async function agentStep(env, input, deps = {}) {
   const memory = deps.loadMemory ? await deps.loadMemory(messages[messages.length - 1].content).catch(() => null) : null;
   const offered = [...SERVER_TOOLS, ...CLIENT_TOOLS.filter((t) => clientTools.includes(t.name)), ASK_USER_TOOL];
   const offeredNames = offered.map((t) => t.name);
-  // Auto: Qwen first. It returns real (native JSON) tool calls; Llama 4 Scout often writes them as text
-  // or claims it made an edit without calling anything. Llama 4 stays as the backup if Qwen errors.
-  // With the page tools on offer (clicking, filling, reading the tab) Gemma goes first: low reasoning
-  // effort answers a tool turn in a few seconds, where Qwen can think for 20+. Qwen is the backup,
-  // and takes over if Gemma claims a "done" it didn't do or answers a fill request in the chat.
+  // Auto uses two models only. Llama 3.3 70B (Workers AI, fast native tool calls) handles text,
+  // browser and tool turns. Nemotron 3.5 Super VL (NVIDIA's API) handles turns that need sight or
+  // detail: pictures, charts, screenshots, big forms and tables. Each is the other's backup; with no
+  // NVIDIA key, Llama 3.3 does everything. A chosen model (model: "qwen" etc.) is used as asked.
   const fast = model === 'auto' && clientTools.some((t) => PAGE_TOOLS.includes(t));
+  const VL = nemotronConfigured(env) ? nemotronVLModel(env) : null;
   let chain = model !== 'auto' ? [MODELS[model].id]
-    : fast ? [MODELS.gemma.id, MODELS.qwen.id, MODELS.llama4.id] : [MODELS.qwen.id, MODELS.llama4.id];
-  const qwenFirst = () => { if (chain[0] !== MODELS.qwen.id) chain = [MODELS.qwen.id, ...chain.filter((m) => m !== MODELS.qwen.id)]; };
+    : !VL ? [MODELS.llama.id]
+    : wantsDetail(messages, steps) ? [VL, MODELS.llama.id] : [MODELS.llama.id, VL];
+  // A faked "done" or a fill request answered in the chat: try again with the stronger model first.
+  const strongerFirst = () => { if (VL && model === 'auto' && chain[0] !== VL) chain = [VL, ...chain.filter((m) => m !== VL)]; };
+  const used = { calls: 0, prompt_tokens: 0, completion_tokens: 0, models: new Set(), ai_today: null, ai_limit: null };
+  const fin = (o) => ({ ...o, usage: usageOut(used, modelUsed, VL) });
   const now = deps.now || Date.now;
   const deadline = now() + REQUEST_BUDGET_MS;
   const serverSteps = [];
@@ -261,6 +304,7 @@ export async function agentStep(env, input, deps = {}) {
       (canCall ? '' : '\nYou have used all tool steps for this turn. Write the final answer now from what you have. Do not call tools.');
     const reserved = await deps.reserve();
     if (!reserved.ok) throw new HttpError(429, 'general_quota', `AI quota used up (${reserved.reason}). Try again later.`);
+    if (reserved.used != null) { used.ai_today = reserved.used; used.ai_limit = reserved.limit; }
     let out, lastErr;
     for (const m of chain) {
       const left = deadline - now();
@@ -271,10 +315,10 @@ export async function agentStep(env, input, deps = {}) {
           ...(canCall ? { tools: offered } : {}),
           // Qwen thinks first; 2048 sometimes left no room for its reply. A page-action turn with another
           // model only needs a short tool call, and fewer tokens come back faster.
-          max_tokens: fast && m !== MODELS.qwen.id ? FAST_MAX_TOKENS : 4096,
+          max_tokens: fast && m === MODELS.llama.id ? FAST_MAX_TOKENS : 4096,
           temperature: 0.2,
-        }, Math.max(MIN_CALL_MS, Math.min(m === chain[chain.length - 1] ? MODEL_TIMEOUT_MS : FIRST_TRY_TIMEOUT_MS, left)));
-        modelUsed = m; break;
+        }, Math.max(MIN_CALL_MS, Math.min(m === VL ? VL_TIMEOUT_MS : m === chain[chain.length - 1] ? MODEL_TIMEOUT_MS : FIRST_TRY_TIMEOUT_MS, left)));
+        modelUsed = m; countUsage(used, m, out); break;
       } catch (err) { lastErr = err; console.error('agent model failed', m, String((err && err.message) || err).slice(0, 200)); }
     }
     if (!out) throw lastErr || new Error('all models failed');
@@ -290,20 +334,20 @@ export async function agentStep(env, input, deps = {}) {
       if (!answer && canCall) continue; // some models go quiet while tools are on offer: ask again
       // "Fill in this form" answered with text in the chat instead of on the page: send it back once to do it.
       if (answer && canCall && !fillNudged && wantsPageFill(messages) && offeredNames.includes('page_action') && !steps.some((s) => s.name === 'page_action' && s.result && !s.result.error)) {
-        fillNudged = true; extra = FILL_NUDGE; qwenFirst(); continue;
+        fillNudged = true; extra = FILL_NUDGE; strongerFirst(); continue;
       }
       if (answer && claimsWrite(answer) && !wroteThisTurn(steps)) {
         // A made-up "done": ask once more (with Qwen first, which calls tools natively), else say so honestly.
-        if (canCall && !nudged) { nudged = true; qwenFirst(); continue; }
+        if (canCall && !nudged) { nudged = true; strongerFirst(); continue; }
         answer = NOT_DONE;
       }
       if (!answer) answer = summarizeSteps(steps) || "I couldn't finish that. Try asking again, or more specifically.";
-      return { done: true, answer, steps: serverSteps, model: modelName(modelUsed), sources: webSources(steps) };
+      return fin({ done: true, answer, steps: serverSteps, model: modelName(modelUsed), sources: webSources(steps) });
     }
     const ask = calls.find((c) => c.name === 'ask_user');
     if (ask) {
       const q = clip(ask.args && ask.args.question, 1000).trim() || 'I need a bit more information from you to continue. What should I use?';
-      return { done: true, answer: q, needs_input: true, steps: serverSteps, model: modelName(modelUsed), sources: webSources(steps) };
+      return fin({ done: true, answer: q, needs_input: true, steps: serverSteps, model: modelName(modelUsed), sources: webSources(steps) });
     }
     const client = calls.filter((c) => CLIENT_TOOL_NAMES.includes(c.name)).slice(0, 3);
     const server = calls.filter((c) => SERVER_TOOL_NAMES.includes(c.name)).slice(0, Math.max(0, MAX_STEPS - steps.length - client.length));
@@ -315,14 +359,14 @@ export async function agentStep(env, input, deps = {}) {
       steps.push(step); serverSteps.push(step);
     }
     if (client.length) {
-      return { done: false, calls: client.map((c, i) => ({ id: `c${steps.length + i + 1}`, name: c.name, args: c.args })), steps: serverSteps, model: modelName(modelUsed) };
+      return fin({ done: false, calls: client.map((c, i) => ({ id: `c${steps.length + i + 1}`, name: c.name, args: c.args })), steps: serverSteps, model: modelName(modelUsed) });
     }
   }
   if (deadline - now() < MIN_CALL_MS) {
     const done = summarizeSteps(steps);
-    return { done: true, answer: (done ? done + '\n\n' : '') + 'That took longer than usual, so I stopped here. Say "continue" and I\'ll pick up where I left off.', steps: serverSteps, model: modelName(modelUsed), sources: webSources(steps) };
+    return fin({ done: true, answer: (done ? done + '\n\n' : '') + 'That took longer than usual, so I stopped here. Say "continue" and I\'ll pick up where I left off.', steps: serverSteps, model: modelName(modelUsed), sources: webSources(steps) });
   }
-  return { done: true, answer: "I ran out of steps before finishing. Ask me to continue, or narrow the question.", steps: serverSteps, model: modelName(modelUsed), sources: webSources(steps) };
+  return fin({ done: true, answer: "I ran out of steps before finishing. Ask me to continue, or narrow the question.", steps: serverSteps, model: modelName(modelUsed), sources: webSources(steps) });
 }
 
 // When the model goes quiet at the end, say what actually happened this turn instead of a vague failure.
@@ -342,6 +386,7 @@ export function summarizeSteps(steps) {
 }
 
 function modelName(id) {
+  if (id && id === NEMOTRON_VL.id) return NEMOTRON_VL.name;
   const m = Object.values(MODELS).find((x) => x.id === id);
   return m ? m.name : id;
 }

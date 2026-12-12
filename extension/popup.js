@@ -116,6 +116,7 @@
     const k = await chatKey(), s = (await session.get([k, k + ':page']));
     chat = s[k] || []; chatPage = s[k + ':page'] || null;
     renderChat(); await newPageCheck(tabNow);
+    showUsage((await session.get('lastUsage')).lastUsage || null);
   }
   async function saveChat() { const k = await chatKey(); await session.set({ [k]: chat.slice(-MAX_TURNS), [k + ':page']: chatPage }); }
   async function newPageCheck(tab) {
@@ -139,9 +140,19 @@
     else {
       const meta = [m.steps && m.steps.length ? `Used: ${[...new Set(m.steps)].join(', ')}` : '', m.model ? `by ${esc(m.model)}` : ''].filter(Boolean).join(' · ');
       const src = sourcesHtml(m.sources);
-      d.innerHTML = format(m.content) + (meta || src ? `<div class="meta">${[esc(meta), src].filter(Boolean).join('<br>')}</div>` : '');
+      const use = OVAAgent.usageLine(m.usage);
+      d.innerHTML = format(m.content) + (meta || src || use ? `<div class="meta">${[esc(meta), use ? `<span class="usage" title="AI usage for this answer">${esc(use)}</span>` : '', src].filter(Boolean).join('<br>')}</div>` : '');
     }
     return d;
+  }
+  // Compact AI usage pill under the chat: which model answered last and today's AI count for this key.
+  function showUsage(u) {
+    const el = $('#usage');
+    if (!el) return;
+    const today = u && u.ai_today != null ? `AI today ${u.ai_today}/${u.ai_limit}` : '';
+    el.textContent = u ? [u.model, today].filter(Boolean).join(' · ') : '';
+    el.title = u ? OVAAgent.usageLine(u) : '';
+    el.hidden = !el.textContent;
   }
   function renderChat() {
     $('#chat').replaceChildren(...chat.map(msgEl));
@@ -183,7 +194,7 @@
         stepsEl.append(line); $('#chat').scrollTop = $('#chat').scrollHeight; status(m.running ? m.label + '…' : 'Thinking…');
       } else if (m.type === 'confirm') { status('Waiting for you to confirm…'); askConfirm(m, port); }
       else if (m.type === 'done') {
-        chat.push({ role: 'assistant', content: m.answer || 'No answer.', sources: m.sources, model: m.model, steps: m.steps }); status('');
+        chat.push({ role: 'assistant', content: m.answer || 'No answer.', sources: m.sources, model: m.model, steps: m.steps, usage: m.usage }); status(''); showUsage(m.usage);
         // Where the agent's own clicks ended up counts as this chat's page now.
         if (m.acted) { const t = await activeTab(); if (t && t.url) { chatPage = OVAAgent.pageKey(t.url); showTab(t); } }
         await finish(); renderChat();

@@ -104,22 +104,18 @@ const DOC = '1zLYo8lx7QJ1p-NZ69qybxz84jXu9fT2Yrj8aHIXYNC4';
 const docTab = { title: 'Dogs - Google Docs', url: `https://docs.google.com/document/d/${DOC}/edit` };
 const msgs = [{ role: 'user', content: 'Write on the doc about why dogs are the best' }];
 
-test('auto agent turns with page tools try fast Gemma first; without them Qwen goes first', async () => {
+test('auto agent turns use Llama 3.3 (fast tool calls) when there is no NVIDIA key', async () => {
   let s = await ownerSetup([{ tool_calls: [{ name: 'read_current_tab', arguments: {} }] }]);
   let r = await s.post({ messages: msgs, client_tools: CLIENT_TOOL_NAMES, tab: docTab });
-  assert.equal(s.calls[0].model, '@cf/google/gemma-4-26b-a4b-it');
+  assert.equal(s.calls[0].model, '@cf/meta/llama-3.3-70b-instruct-fp8-fast');
   assert.deepEqual(r.calls.map((c) => c.name), ['read_current_tab']);
-  // Gemma fails: Qwen is the backup.
-  s = await ownerSetup([() => { throw new Error('boom'); }, { tool_calls: [{ name: 'list_controls', arguments: {} }] }]);
-  r = await s.post({ messages: msgs, client_tools: CLIENT_TOOL_NAMES, tab: docTab });
-  assert.deepEqual(s.calls.map((c) => c.model), ['@cf/google/gemma-4-26b-a4b-it', '@cf/qwen/qwen3.8-27b']);
-  // Browser turns ask the fast model for fewer tokens; Qwen keeps room to think.
-  assert.deepEqual(s.calls.map((c) => c.input.max_tokens), [2048, 4096]);
-  assert.deepEqual(r.calls.map((c) => c.name), ['list_controls']);
-  // No page tools on offer (an older extension, or docs-only): Qwen, which calls tools natively, first.
+  assert.equal(s.calls[0].input.max_tokens, 2048); // browser turn: short and fast
+  assert.equal(r.usage.model, 'Llama 3.3 70B');
+  assert.equal(r.usage.calls, 1);
+  // No page tools on offer: a longer reply is allowed.
   s = await ownerSetup([{ tool_calls: [{ name: 'read_doc', arguments: { doc_id: DOC } }] }]);
   await s.post({ messages: msgs, client_tools: ['read_doc', 'edit_doc'], tab: docTab });
-  assert.equal(s.calls[0].model, '@cf/qwen/qwen3.8-27b');
+  assert.equal(s.calls[0].model, '@cf/meta/llama-3.3-70b-instruct-fp8-fast');
   assert.equal(s.calls[0].input.max_tokens, 4096);
 });
 
@@ -130,11 +126,11 @@ test('a bare edit_doc(...) line followed by a fake "edit has been made" runs the
   assert.deepEqual(r.calls.map((c) => [c.name, c.args]), [['edit_doc', { doc_id: DOC, text: 'Dogs are loyal.', mode: 'append' }]]);
 });
 
-test('"I edited it" with no tool run is retried with Qwen, then never shown as done', async () => {
-  // Retry works: Qwen calls the tool.
+test('"I edited it" with no tool run is retried with a nudge, then never shown as done', async () => {
+  // Retry works: the model calls the tool.
   let s = await ownerSetup([text('The edit has been made to the Google Doc.'), { tool_calls: [{ name: 'edit_doc', arguments: { text: 'Dogs are loyal.' } }] }]);
   let r = await s.post({ messages: msgs, client_tools: CLIENT_TOOL_NAMES, tab: docTab, model: 'llama4' });
-  assert.equal(s.calls[1].model, '@cf/qwen/qwen3.8-27b');
+  assert.equal(s.calls[1].model, '@cf/meta/llama-4-scout-17b-16e-instruct'); // a chosen model is kept
   assert.match(s.calls[1].input.messages[0].content, /NO tool ran/);
   assert.deepEqual(r.calls.map((c) => [c.name, c.args.mode]), [['edit_doc', 'append']]);
   // Still lying: the user gets an honest answer.
@@ -166,7 +162,7 @@ test('a quiet model after real tool steps reports what happened, not "couldn\'t 
   const s = await ownerSetup([text(''), text(''), text(''), text('')]);
   const r = await s.post({ messages: msgs, client_tools: CLIENT_TOOL_NAMES, tab: docTab, steps: [{ name: 'edit_doc', args: { mode: 'append', text: 'x' }, result: { edited: true, title: 'Dogs' } }] });
   assert.match(r.answer, /Done: I added to "Dogs"/);
-  assert.equal(s.calls[0].input.max_tokens, 2048); // Gemma on a turn with page tools
+  assert.equal(s.calls[0].input.max_tokens, 2048); // Llama 3.3 on a turn with page tools
   const sys = s.calls[0].input.messages[0].content;
   assert.match(sys, /becomes real Google Docs formatting/);
   assert.match(sys, /call edit_doc with mode "append"/);

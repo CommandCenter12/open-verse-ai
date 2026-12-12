@@ -15,6 +15,15 @@ export const NEMOTRON = {
 };
 const TIMEOUT_MS = 40000;
 
+// Nemotron 3.5 Super VL: NVIDIA's vision-language model (images + text, tool calls). The extension
+// agent uses it for turns that need sight or detail, and look_at_page uses it to read screenshots.
+// Same key and endpoint as above; override the id with NVIDIA_VL_MODEL.
+export const NEMOTRON_VL_MODEL = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
+export const NEMOTRON_VL = { key: 'nemotron_vl', id: NEMOTRON_VL_MODEL, name: 'Nemotron 3.5 Super VL', maker: 'NVIDIA' };
+export function nemotronVLModel(env) {
+  return (env && env.NVIDIA_VL_MODEL) || NEMOTRON_VL_MODEL;
+}
+
 export function nemotronConfigured(env) {
   return Boolean(env && env.NVIDIA_API_KEY) && env.NEMOTRON_ENABLED !== 'false';
 }
@@ -25,6 +34,9 @@ export function nemotronModel(env) {
 
 export function isNemotron(env, model) {
   return model === nemotronModel(env);
+}
+export function isNemotronVL(env, model) {
+  return model === nemotronVLModel(env);
 }
 
 const CODE_RE = new RegExp(
@@ -63,7 +75,7 @@ function openAiTools(tools) {
 export async function runNemotron(env, input, timeoutMs = Number(env.NEMOTRON_TIMEOUT_MS) || TIMEOUT_MS) {
   if (!nemotronConfigured(env)) throw new Error('Nemotron is not configured');
   const body = {
-    model: nemotronModel(env),
+    model: input.model || nemotronModel(env),
     messages: input.messages,
     max_tokens: input.max_tokens || 1500,
     temperature: input.temperature ?? 0.2,

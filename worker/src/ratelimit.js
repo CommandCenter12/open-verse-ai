@@ -118,7 +118,8 @@ export async function reserveGeneral(db, row, env, cost = 1) {
   const w = windows();
   const kBucket = `gen:d:${row.key_hash}:${w.day}`;
   const gBucket = `gen:${pool}:${w.day}`;
-  if ((await hit(db, kBucket, 2 * 86400, cost)) > perKey) {
+  const used = await hit(db, kBucket, 2 * 86400, cost);
+  if (used > perKey) {
     await undo(db, kBucket, cost);
     return { ok: false, reason: 'general_quota_exceeded' };
   }
@@ -127,5 +128,5 @@ export async function reserveGeneral(db, row, env, cost = 1) {
     await undo(db, kBucket, cost);
     return { ok: false, reason: 'service_general_quota_exceeded' };
   }
-  return { ok: true };
+  return { ok: true, used, limit: perKey }; // this key's AI answers today, for the extension's usage line
 }

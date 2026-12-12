@@ -337,6 +337,7 @@ async function lookAtPage(a, ctx) {
   try { image = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 70 }); }
   catch (e) { return { error: /permission|activeTab|<all_urls>/i.test(String(e && e.message)) ? NO_ACCESS : 'Could not take a screenshot of this tab: ' + String((e && e.message) || e).slice(0, 150) }; }
   const r = await apiPost('/v1/vision', { image, question: String(a.question || 'Describe what is on this screen, reading all text exactly.').slice(0, 1000) });
+  if (r.usage) ctx.usage = OVAAgent.addUsage(ctx.usage, { ...r.usage, calls: 1 });
   return { title: tab.title, url: tab.url, what_is_visible: r.description, note: 'Only the visible part of the page. Scroll with page_action "scroll" to see more.' };
 }
 
@@ -422,6 +423,7 @@ async function runAgent({ messages, windowId, tabId, model, skill }, post, confi
   const tabInfo = tab && !BLOCKED.test(tab.url || '') ? { title: tab.title || '', url: tab.url || '' } : undefined;
   let tools = await clientTools();
   const ctx = { windowId, tabId: Number(tabId) || null, steps, confirm, skill, edited: null, controlsFor: null, acted: false, navigated: false };
+  let usage = null;
   try { return await agentLoop(); }
   finally {
     // The agent cursor stays visible for the whole run; fade it out now that the turn is over.
@@ -441,13 +443,16 @@ async function runAgent({ messages, windowId, tabId, model, skill }, post, confi
       tools = tools.filter((t) => known.includes(t));
       r = await apiPost('/v1/agent', body());
     }
+    usage = OVAAgent.addUsage(usage, r.usage);
+    if (ctx.usage) { usage = OVAAgent.addUsage(usage, ctx.usage); ctx.usage = null; } // look_at_page calls
+    if (usage) session.set({ lastUsage: usage }).catch(() => {});
     for (const s of r.steps || []) { steps.push(s); post({ type: 'step', label: OVAAgent.label(s.name, s.args), error: Boolean(s.result && s.result.error) }); }
     if (r.done) {
       const failed = steps.filter((s) => s.result && (s.result.error || s.result.verified === false) && !/The user said no/.test(s.result.error || ''));
       if (failed.length) notifyError('Open Verse Ai ran into a problem', `${OVAAgent.label(failed[0].name, failed[0].args)}: ${failed[0].result.error || "it didn't take"}${failed.length > 1 ? ` (+${failed.length - 1} more)` : ''}`);
     }
     if (r.done && r.needs_input) notifyError('Open Verse Ai needs your answer', r.answer);
-    if (r.done) return { answer: r.answer, needs_input: Boolean(r.needs_input), sources: r.sources || [], model: r.model, steps: steps.map((s) => s.name), edited: ctx.edited || null, acted: Boolean(ctx.acted || ctx.navigated) };
+    if (r.done) return { answer: r.answer, needs_input: Boolean(r.needs_input), sources: r.sources || [], model: r.model, steps: steps.map((s) => s.name), edited: ctx.edited || null, acted: Boolean(ctx.acted || ctx.navigated), usage };
     for (const c of r.calls || []) {
       post({ type: 'step', label: OVAAgent.label(c.name, c.args), running: true });
       const result = await runClientTool(c, ctx);
@@ -455,7 +460,7 @@ async function runAgent({ messages, windowId, tabId, model, skill }, post, confi
       post({ type: 'step', label: OVAAgent.label(c.name, c.args), error: Boolean(result && result.error), done: true });
     }
   }
-  return { answer: 'That took too many steps. Try a narrower request.', sources: [], steps: steps.map((s) => s.name) };
+  return { answer: 'That took too many steps. Try a narrower request.', sources: [], steps: steps.map((s) => s.name), usage };
   }
 }
 

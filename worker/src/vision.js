@@ -3,6 +3,7 @@
 // the agent can work with images, diagrams, charts and layouts that aren't in the page's text.
 import { HttpError } from './http.js';
 import { MODELS, runModel, textOf } from './general.js';
+import { nemotronConfigured, nemotronVLModel, NEMOTRON_VL } from './nemotron.js';
 
 export const VISION_BODY_BYTES = 3 * 1024 * 1024;
 const MAX_IMAGE_CHARS = 2.8 * 1024 * 1024; // base64 data URL
@@ -24,16 +25,27 @@ export function validateVision(body) {
   return { image, question };
 }
 
+// Nemotron 3.5 Super VL reads the screenshot when the NVIDIA key is set; Llama 4 Scout (Workers AI)
+// is the fallback, since Llama 3.3 can't see images.
 export async function lookAt(env, { image, question }) {
-  const out = await runModel(env, MODELS.llama4.id, {
+  const input = {
     messages: [
       { role: 'system', content: VISION_PROMPT },
       { role: 'user', content: [{ type: 'text', text: question }, { type: 'image_url', image_url: { url: image } }] },
     ],
     max_tokens: 1200,
     temperature: 0.1,
-  }, 60000);
-  const text = textOf(out, { keepLatex: true });
-  if (!text) throw new HttpError(502, 'vision_empty', 'The vision model returned nothing.');
-  return { description: text.slice(0, 8000), model: MODELS.llama4.name };
+  };
+  const chain = [...(nemotronConfigured(env) ? [[nemotronVLModel(env), NEMOTRON_VL.name, 45000]] : []), [MODELS.llama4.id, MODELS.llama4.name, 60000]];
+  let lastErr;
+  for (const [id, name, ms] of chain) {
+    try {
+      const out = await runModel(env, id, input, ms);
+      const text = textOf(out, { keepLatex: true });
+      if (!text) { lastErr = new HttpError(502, 'vision_empty', 'The vision model returned nothing.'); continue; }
+      const u = (out && (out.usage || (out.result && out.result.usage))) || {};
+      return { description: text.slice(0, 8000), model: name, usage: { model: name, total_tokens: (Number(u.prompt_tokens) || 0) + (Number(u.completion_tokens) || 0) } };
+    } catch (err) { lastErr = err; console.error('vision model failed', name, String((err && err.message) || err).slice(0, 200)); }
+  }
+  throw lastErr;
 }

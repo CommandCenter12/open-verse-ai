@@ -211,5 +211,28 @@
     ? (Array.isArray(args.actions) ? `Filling in ${args.actions.length} field${args.actions.length === 1 ? '' : 's'}` : args.action === 'scroll' && !args.ref ? `Scrolling ${args.direction || 'down'}` : args.action === 'open_tab' ? `Opening ${String(args.url || 'a tab').slice(0, 60)}` : `${ACTIONS[args.action] || 'Using'} #${Number(args.ref) || '?'}`)
     : (LABELS[name] || name) + (name === 'web_search' && args.query ? `: ${String(args.query).slice(0, 60)}` : name === 'search_docs' && args.query ? `: ${String(args.query).slice(0, 60)}` : '');
 
-  root.OVAAgent = { UNTRUSTED, tainted, driveQuery, editRequests, formattedInsert, parseMarkdown, confirmFor, confirmDocPlan, confirmAction, pageKey, label, BIG_EDIT_CHARS };
+  // AI usage for one agent turn, summed over its /v1/agent requests (each returns a usage block).
+  function addUsage(total, u) {
+    if (!u) return total;
+    const t = total || { calls: 0, total_tokens: 0, models: [] };
+    t.calls += Number(u.calls) || 0;
+    t.total_tokens += Number(u.total_tokens) || 0;
+    for (const m of u.models || (u.model ? [u.model] : [])) if (m && !t.models.includes(m)) t.models.push(m);
+    if (u.model) t.model = u.model;
+    if (u.ai_today != null) { t.ai_today = u.ai_today; t.ai_limit = u.ai_limit; }
+    return t;
+  }
+  // "Llama 3.3 70B · 2 AI calls · 4.2k tokens · today 37/400"
+  function usageLine(u) {
+    if (!u || !u.calls) return '';
+    const k = (n) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n));
+    return [
+      (u.models && u.models.length ? u.models : [u.model]).filter(Boolean).join(' + '),
+      `${u.calls} AI call${u.calls === 1 ? '' : 's'}`,
+      u.total_tokens ? `${k(u.total_tokens)} tokens` : '',
+      u.ai_today != null ? `today ${u.ai_today}/${u.ai_limit}` : '',
+    ].filter(Boolean).join(' · ');
+  }
+
+  root.OVAAgent = { UNTRUSTED, tainted, driveQuery, editRequests, formattedInsert, parseMarkdown, confirmFor, confirmDocPlan, confirmAction, pageKey, label, addUsage, usageLine, BIG_EDIT_CHARS };
 })(typeof self !== 'undefined' ? self : globalThis);
