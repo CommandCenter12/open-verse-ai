@@ -162,7 +162,7 @@ test('agent offers look_at_page and says not to fill in graded schoolwork', asyn
   assert.equal(r.status, 200);
   const names = calls[0].input.tools.map((t) => t.name);
   assert.ok(['look_at_page', 'list_controls', 'page_action'].every((n) => names.includes(n)));
-  assert.match(calls[0].input.messages[0].content, /graded schoolwork[^\n]*don't pick or fill in the answers/);
+  assert.match(calls[0].input.messages[0].content, /clearly a GRADED test[^\n]*don't choose or fill in the answers[^\n]*Everything else gets done directly/);
   assert.ok(calls[0].input.tools.find((t) => t.name === 'page_action').parameters.properties.action.enum.includes('choose'));
 });
 
