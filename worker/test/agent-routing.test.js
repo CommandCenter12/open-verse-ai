@@ -120,3 +120,13 @@ test('Llama 3.3 gets a smaller tool-result budget, and older control lists shrin
   assert.match(sys, /Older control list, replaced by a newer list_controls below/);
   assert.ok(sys.length < 9146 + 28000 + 3000, `system prompt ${sys.length} chars`);
 });
+
+test('Workers AI daily allowance used up: Nemotron (own NVIDIA allowance) answers when its key is set', async () => {
+  const nv = stubNvidia(() => okJson({ choices: [{ message: { content: 'Here you go.' } }] }));
+  const w = workers(() => { throw new Error('AiError: 4006: you have used up your daily free allocation of 10,000 neurons'); });
+  const r = await step({ AI: w.AI, NVIDIA_API_KEY: KEY }, 'hello');
+  assert.equal(r.answer, 'Here you go.');
+  assert.equal(r.usage.provider, 'NVIDIA');
+  assert.equal(w.seen.length, 1);
+  assert.equal(nv.length, 1);
+});

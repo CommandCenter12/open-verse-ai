@@ -309,6 +309,7 @@ export async function agentStep(env, input, deps = {}) {
   const now = deps.now || Date.now;
   const deadline = now() + REQUEST_BUDGET_MS;
   const serverSteps = [];
+  let limited = false; // Workers AI's daily allowance ran out during this request
   let modelUsed = null, nudged = false, fillNudged = false, extra = '';
   for (let call = 0; call < MAX_MODEL_CALLS; call++) {
     if (call > 0 && deadline - now() < MIN_CALL_MS) break; // out of time: answer with what happened so far
@@ -322,7 +323,8 @@ export async function agentStep(env, input, deps = {}) {
     if (!reserved.ok) throw new HttpError(429, 'general_quota', `AI quota used up (${reserved.reason}). Try again later.`);
     if (reserved.used != null) { used.ai_today = reserved.used; used.ai_limit = reserved.limit; }
     let out, lastErr;
-    for (const m of chain) {
+    for (const m of [...chain]) {
+      if (limited && m !== VL) continue;
       const left = deadline - now();
       if (out === undefined && lastErr && left < MIN_CALL_MS) break;
       try {
@@ -337,10 +339,12 @@ export async function agentStep(env, input, deps = {}) {
         modelUsed = m; countUsage(used, m, out); break;
       } catch (err) {
         lastErr = err; console.error('agent model failed', m, String((err && err.message) || err).slice(0, 200));
-        if (failureCode(err) === 'daily_limit') break; // account-wide: the backup would fail too
+        // Account-wide: other Workers AI models would fail too. NVIDIA's API has its own allowance,
+        // so Nemotron (when its key is set) still answers.
+        if (failureCode(err) === 'daily_limit') { limited = true; if (!VL) break; }
       }
     }
-    if (!out) throw agentFailure(lastErr);
+    if (!out) throw limited ? aiLimitError(['daily_limit']) : agentFailure(lastErr);
     let calls = canCall ? parseToolCalls(out, [...offeredNames, 'edit_doc']).map((c) => normalizeCall(c, offeredNames)).filter((c) => offeredNames.includes(c.name)) : [];
     // Llama-style models sometimes print the call as text ("[read_current_tab, edit_doc(request=…)]")
     // instead of returning tool_calls. Treat that text as the calls it describes, never as the answer.
