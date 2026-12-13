@@ -57,7 +57,7 @@ test('Gemini answers tool turns first, with native tool calls, no thinking, and 
   assert.equal(r.usage.total_tokens, 1030);
 });
 
-test('Gemini rate-limited (429): Groq answers; both down: Cloudflare is the last resort', async () => {
+test('Gemini rate-limited (429): Groq answers; all down: the exact upstream errors, no Cloudflare', async () => {
   let calls = stub({ [GEMINI_URL]: () => json({ error: 'quota' }, 429), [GROQ_URL]: () => toolReply('list_controls', {}, { prompt_tokens: 500, completion_tokens: 10 }) });
   let r = await step({ AI: workers().AI, ...keys }, 'fill in this form');
   assert.deepEqual(calls.map((c) => c.url), [GEMINI_URL, GROQ_URL]);
@@ -65,12 +65,35 @@ test('Gemini rate-limited (429): Groq answers; both down: Cloudflare is the last
   assert.equal(calls[1].body.reasoning_effort, 'low');
   assert.equal(r.usage.provider, 'Groq');
   assert.equal(r.usage.model, 'GPT-OSS 120B (Groq)');
-  calls = stub({ [GEMINI_URL]: () => json({}, 500), [GROQ_URL]: () => json({}, 429) });
+  stub({
+    [GEMINI_URL]: () => json([{ error: { code: 429, message: 'You exceeded your current quota for gemini-2.5-flash.', status: 'RESOURCE_EXHAUSTED' } }], 429),
+    [GROQ_URL]: () => json({ error: { message: 'Invalid API Key gsk-test-not-real', type: 'invalid_request_error' } }, 401),
+  });
   const w = workers();
-  r = await step({ AI: w.AI, ...keys }, 'what is the capital of France?');
-  assert.equal(r.answer, 'from cloudflare');
-  assert.deepEqual(w.seen, [LLAMA33]);
-  assert.equal(r.usage.provider, 'Workers AI');
+  await assert.rejects(step({ AI: w.AI, ...keys }, 'what is the capital of France?'), (e) => {
+    assert.equal(e.status, 502);
+    assert.match(e.message, /Google Gemini rate limit \(HTTP 429\): You exceeded your current quota for gemini-2\.5-flash\./);
+    assert.match(e.message, /Groq HTTP 401: Invalid API Key \[key\]/);
+    assert.doesNotMatch(e.message, /gsk-test-not-real/);
+    return true;
+  });
+  assert.deepEqual(w.seen, []); // Cloudflare is skipped when outside keys are set
+});
+
+test('Cerebras and OpenRouter are extra fallbacks after Gemini and Groq', async () => {
+  const CEREBRAS_URL = 'https://api.cerebras.ai/v1/chat/completions', OR_URL = 'https://openrouter.ai/api/v1/chat/completions';
+  const calls = stub({
+    [GEMINI_URL]: () => json({}, 503), [GROQ_URL]: () => json({}, 429),
+    [CEREBRAS_URL]: () => json({}, 500),
+    [OR_URL]: () => json({ choices: [{ message: { content: 'from openrouter' } }], usage: { prompt_tokens: 10, completion_tokens: 2 } }),
+  });
+  const r = await step({ AI: workers().AI, ...keys, CEREBRAS_API_KEY: 'csk-test', OPENROUTER_API_KEY: 'sk-or-test' }, 'hello');
+  assert.equal(r.answer, 'from openrouter');
+  assert.deepEqual(calls.map((c) => c.url), [GEMINI_URL, GROQ_URL, CEREBRAS_URL, OR_URL]);
+  assert.equal(calls[2].body.model, 'gpt-oss-120b');
+  assert.equal(calls[3].body.model, 'openrouter/free');
+  assert.equal(r.usage.model, 'OpenRouter free model');
+  assert.equal(r.usage.provider, 'OpenRouter');
 });
 
 test('picture turns: Gemini, then Nemotron VL, then Groq; plain turns never need NVIDIA first', async () => {
@@ -84,11 +107,11 @@ test('picture turns: Gemini, then Nemotron VL, then Groq; plain turns never need
   assert.deepEqual(calls.map((c) => c.url), [GEMINI_URL, NVIDIA_URL]);
 });
 
-test('only Groq set: Groq first, Cloudflare behind it; Cloudflare out of allowance is skipped', async () => {
-  stub({ [GROQ_URL]: () => json({}, 500) });
-  const w = workers(() => { throw new Error('AiError: 4006: daily free allocation used up'); });
-  await assert.rejects(step({ AI: w.AI, GROQ_API_KEY: 'gsk-test' }, 'hello'), (e) => e.code === 'ai_daily_limit');
-  assert.deepEqual(w.seen, [LLAMA33]); // no Qwen retry: the allowance is account-wide
+test('only Groq set: Groq alone, never Cloudflare', async () => {
+  stub({ [GROQ_URL]: () => json({ error: { message: 'Service unavailable' } }, 503) });
+  const w = workers();
+  await assert.rejects(step({ AI: w.AI, GROQ_API_KEY: 'gsk-test' }, 'hello'), /Groq HTTP 503: Service unavailable/);
+  assert.deepEqual(w.seen, []);
 });
 
 test('look_at_page: Gemini reads the screenshot first', async () => {

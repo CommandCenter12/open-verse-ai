@@ -1,6 +1,7 @@
-// Google Gemini and Groq through their OpenAI-compatible chat completions APIs. The extension agent
-// uses them first (Gemini, then Groq), with Cloudflare Workers AI as the last resort. Each runs only
-// when its key secret is set (GEMINI_API_KEY, GROQ_API_KEY); without keys nothing here runs.
+// Google Gemini, Groq, Cerebras and OpenRouter through their OpenAI-compatible chat completions APIs.
+// The extension agent uses them in that order. When any of them (or NVIDIA) has a key, Cloudflare
+// Workers AI is skipped entirely, so its daily allowance never blocks the agent. Each runs only when
+// its key secret is set (GEMINI_API_KEY, GROQ_API_KEY, CEREBRAS_API_KEY, OPENROUTER_API_KEY).
 // Error messages never contain a key.
 
 export const PROVIDERS = {
@@ -22,7 +23,26 @@ export const PROVIDERS = {
     vision: false,
     extra: (model) => (/gpt-oss/.test(model) ? { reasoning_effort: 'low' } : {}),
   },
+  cerebras: {
+    label: 'Cerebras',
+    base: 'https://api.cerebras.ai/v1',
+    keyVar: 'CEREBRAS_API_KEY', modelVar: 'CEREBRAS_MODEL',
+    // Cerebras deprecated llama-3.3-70b on 2026-02-16 and points to GPT OSS 120B.
+    model: 'gpt-oss-120b',
+    vision: false,
+    extra: (model) => (/gpt-oss/.test(model) ? { reasoning_effort: 'low' } : {}),
+  },
+  openrouter: {
+    label: 'OpenRouter',
+    base: 'https://openrouter.ai/api/v1',
+    keyVar: 'OPENROUTER_API_KEY', modelVar: 'OPENROUTER_MODEL',
+    // Free router: picks a free model that supports what the request needs (tool calling, images).
+    model: 'openrouter/free',
+    vision: true,
+    extra: () => ({}),
+  },
 };
+export const EXTERNAL = ['gemini', 'groq', 'cerebras', 'openrouter'];
 const TIMEOUT_MS = 30000;
 
 export const providerConfigured = (env, key) => Boolean(env && env[PROVIDERS[key].keyVar]);
@@ -39,8 +59,9 @@ export function providerModelName(id) {
   if (!key) return id;
   const m = id.slice(key.length + 1);
   if (key === 'gemini') return m.replace(/^gemini-/, 'Gemini ').replace(/-/g, ' ').replace(/\b([a-z])/g, (c) => c.toUpperCase());
+  if (key === 'openrouter') return m === 'openrouter/free' ? 'OpenRouter free model' : `${m} (OpenRouter)`;
   const short = m.split('/').pop().replace(/^gpt-oss-/, 'GPT-OSS ').replace(/(\d+)b\b/i, '$1B');
-  return `${short} (Groq)`;
+  return `${short} (${PROVIDERS[key].label})`;
 }
 export const providerLabel = (id) => (providerOf(id) ? PROVIDERS[providerOf(id)].label : null);
 
@@ -79,10 +100,28 @@ export async function runProvider(env, id, input, timeoutMs = TIMEOUT_MS) {
   } finally {
     clearTimeout(timer);
   }
-  if (res.status === 429) throw new Error(`${p.label} rate limit (HTTP 429)`);
-  if (!res.ok) throw new Error(`${p.label} HTTP ${res.status}`);
+  if (!res.ok) {
+    const why = await upstreamError(res, env[p.keyVar]);
+    throw new Error(`${p.label} ${res.status === 429 ? 'rate limit (HTTP 429)' : `HTTP ${res.status}`}${why ? `: ${why}` : ''}`);
+  }
   let out;
   try { out = await res.json(); } catch { throw new Error(`${p.label} returned invalid JSON`); }
   if (!out || !Array.isArray(out.choices)) throw new Error(`${p.label} returned no choices`);
   return out;
+}
+
+// The provider's own error text ("Quota exceeded for ...", "model not found"), short and with the
+// key removed in case a provider echoes it, so the user can see exactly what went wrong.
+async function upstreamError(res, secret) {
+  let text = '';
+  try { text = await res.text(); } catch { return ''; }
+  let msg = text;
+  try {
+    const j = JSON.parse(text);
+    const e = Array.isArray(j) ? j[0] && j[0].error : j.error;
+    msg = (e && (e.message || (typeof e === 'string' ? e : ''))) || j.message || text;
+  } catch { /* not JSON */ }
+  msg = String(msg).replace(/\s+/g, ' ').trim();
+  if (secret) msg = msg.split(secret).join('[key]');
+  return msg.replace(/\b(sk|gsk|nvapi|AIza|csk)[-_A-Za-z0-9]{12,}/g, '[key]').slice(0, 200);
 }
