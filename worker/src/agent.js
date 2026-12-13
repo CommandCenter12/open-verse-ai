@@ -250,6 +250,7 @@ const PAGE_TOOLS = ['list_controls', 'page_action', 'read_current_tab'];
 
 // (Imported here, not at the top, so the prompt lines above keep their line numbers.)
 import { nemotronConfigured, nemotronVLModel, NEMOTRON_VL } from './nemotron.js'; import { untilReset } from './ratelimit.js';
+import { providerConfigured, providerModelId, providerOf, providerModelName, providerLabel } from './providers.js';
 
 // Turns that need sight or detail go to the vision model: pictures, charts and screenshots, a
 // look_at_page this turn, or a big form or table (20+ controls, or controls placed by row/column).
@@ -273,10 +274,10 @@ function countUsage(used, model, out) {
   used.completion_tokens += Number(u.completion_tokens) || 0;
 }
 function usageOut(used, modelUsed, vl) {
-  const name = (id) => (id && id === vl ? NEMOTRON_VL.name : modelName(id));
+  const name = (id) => (id && id === vl ? NEMOTRON_VL.name : providerOf(id) ? providerModelName(id) : modelName(id));
   return {
     model: name(modelUsed),
-    provider: modelUsed && modelUsed === vl ? 'NVIDIA' : 'Workers AI',
+    provider: modelUsed && modelUsed === vl ? 'NVIDIA' : providerLabel(modelUsed) || 'Workers AI',
     models: [...used.models].map(name),
     calls: used.calls,
     prompt_tokens: used.prompt_tokens,
@@ -293,17 +294,20 @@ export async function agentStep(env, input, deps = {}) {
   const memory = deps.loadMemory ? await deps.loadMemory(messages[messages.length - 1].content).catch(() => null) : null;
   const offered = [...SERVER_TOOLS, ...CLIENT_TOOLS.filter((t) => clientTools.includes(t.name)), ASK_USER_TOOL];
   const offeredNames = offered.map((t) => t.name);
-  // Auto uses two models only. Llama 3.3 70B (Workers AI, fast native tool calls) handles text,
-  // browser and tool turns. Nemotron 3.5 Super VL (NVIDIA's API) handles turns that need sight or
-  // detail: pictures, charts, screenshots, big forms and tables. Each is the other's backup; with no
-  // NVIDIA key, Llama 3.3 does everything. A chosen model (model: "qwen" etc.) is used as asked.
   const fast = model === 'auto' && clientTools.some((t) => PAGE_TOOLS.includes(t));
   const VL = nemotronConfigured(env) ? nemotronVLModel(env) : null;
+  const GEMINI = providerConfigured(env, 'gemini') ? providerModelId(env, 'gemini') : null;
+  const GROQ = providerConfigured(env, 'groq') ? providerModelId(env, 'groq') : null;
+  // Auto: Google Gemini first, Groq as its backup, Cloudflare Workers AI (Llama 3.3) last. Turns that
+  // need sight or detail go Gemini, then Nemotron 3.5 Super VL (NVIDIA), then Groq, then Cloudflare;
+  // other turns use Nemotron only after Cloudflare (it has its own allowance when Cloudflare's is gone).
+  // Only providers whose key is set are used. With no keys at all: Llama 3.3, with Qwen if it errors.
+  // A chosen model (model: "qwen" etc.) is used as asked.
+  const cf = (GEMINI || GROQ || VL) ? [MODELS.llama.id] : [MODELS.llama.id, MODELS.qwen.id];
   let chain = model !== 'auto' ? [MODELS[model].id]
-    : !VL ? [MODELS.llama.id, MODELS.qwen.id] // Qwen only if Llama 3.3 errors (no NVIDIA key set)
-    : wantsDetail(messages, steps) ? [VL, MODELS.llama.id] : [MODELS.llama.id, VL];
-  // A faked "done" or a fill request answered in the chat: try again with the stronger model first.
-  const strongerFirst = () => { if (VL && model === 'auto' && chain[0] !== VL) chain = [VL, ...chain.filter((m) => m !== VL)]; };
+    : (wantsDetail(messages, steps) ? [GEMINI, VL, GROQ, ...cf] : [GEMINI, GROQ, ...cf, VL]).filter(Boolean);
+  // A faked "done" or a fill request answered in the chat: try again with the next model first.
+  const strongerFirst = () => { if (model === 'auto' && chain.length > 1) chain = [...chain.slice(1), chain[0]]; };
   const used = { calls: 0, prompt_tokens: 0, completion_tokens: 0, models: new Set(), ai_today: null, ai_limit: null };
   const fin = (o) => ({ ...o, usage: usageOut(used, modelUsed, VL) });
   const now = deps.now || Date.now;
@@ -316,7 +320,7 @@ export async function agentStep(env, input, deps = {}) {
     const canCall = steps.length < MAX_STEPS && call < MAX_MODEL_CALLS - 1;
     // Llama 3.3 on Workers AI has a 24k-token window, so its tool results get a smaller budget.
     const systemFor = (m) => AGENT_PROMPT + contextBlock(tab, new Date(), steps) + profileBlock(profile) + memoryBlock(memory) + skillBlock(skill) +
-      stepsBlock(steps, m === MODELS.llama.id ? SMALL_CONTEXT : undefined) +
+      stepsBlock(steps, m === MODELS.llama.id || m === GROQ ? SMALL_CONTEXT : undefined) +
       (nudged && canCall ? NUDGE : '') + (canCall ? extra : '') +
       (canCall ? '' : '\nYou have used all tool steps for this turn. Write the final answer now from what you have. Do not call tools.');
     const reserved = await deps.reserve();
@@ -324,7 +328,7 @@ export async function agentStep(env, input, deps = {}) {
     if (reserved.used != null) { used.ai_today = reserved.used; used.ai_limit = reserved.limit; }
     let out, lastErr;
     for (const m of [...chain]) {
-      if (limited && m !== VL) continue;
+      if (limited && m.startsWith('@cf/')) continue; // Cloudflare's allowance is used up: other providers only
       const left = deadline - now();
       if (out === undefined && lastErr && left < MIN_CALL_MS) break;
       try {
@@ -341,7 +345,7 @@ export async function agentStep(env, input, deps = {}) {
         lastErr = err; console.error('agent model failed', m, String((err && err.message) || err).slice(0, 200));
         // Account-wide: other Workers AI models would fail too. NVIDIA's API has its own allowance,
         // so Nemotron (when its key is set) still answers.
-        if (failureCode(err) === 'daily_limit') { limited = true; if (!VL) break; }
+        if (failureCode(err) === 'daily_limit') { limited = true; if (!chain.some((x) => !x.startsWith('@cf/'))) break; }
       }
     }
     if (!out) throw limited ? aiLimitError(['daily_limit']) : agentFailure(lastErr);

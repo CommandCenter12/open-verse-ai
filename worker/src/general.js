@@ -1,5 +1,6 @@
 import { TOOL_DEFS, CALC_TOOL, parseToolCalls, runTool, liveIntent, numericIntent } from './tools.js';
 import { NEMOTRON, isNemotron, isNemotronVL, nemotronConfigured, nemotronIntent, nemotronModel, runNemotron } from './nemotron.js';
+import { providerOf, runProvider } from './providers.js';
 
 // General-knowledge fallback through Cloudflare Workers AI (env.AI).
 // Used only when the knowledge base has no grounded answer, and never for
@@ -145,6 +146,7 @@ export function memoryBlock(memory) {
 export async function runModel(env, model, input, timeoutMs = TIMEOUT_MS) {
   if (isNemotron(env, model)) return runNemotron(env, input);
   if (isNemotronVL(env, model)) return runNemotron(env, { ...input, model }, timeoutMs);
+  if (providerOf(model)) return runProvider(env, model, input, timeoutMs);
   input = { ...input, ...(MODEL_PARAMS[model] || {}) };
   let timer;
   const timeout = new Promise((_, reject) => {

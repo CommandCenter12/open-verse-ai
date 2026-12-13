@@ -4,6 +4,7 @@
 import { HttpError } from './http.js';
 import { MODELS, runModel, textOf } from './general.js';
 import { nemotronConfigured, nemotronVLModel, NEMOTRON_VL } from './nemotron.js';
+import { providerConfigured, providerModelId, providerModelName } from './providers.js';
 
 export const VISION_BODY_BYTES = 3 * 1024 * 1024;
 const MAX_IMAGE_CHARS = 2.8 * 1024 * 1024; // base64 data URL
@@ -25,8 +26,8 @@ export function validateVision(body) {
   return { image, question };
 }
 
-// Nemotron 3.5 Super VL reads the screenshot when the NVIDIA key is set; Llama 4 Scout (Workers AI)
-// is the fallback, since Llama 3.3 can't see images.
+// Gemini reads the screenshot when GEMINI_API_KEY is set, then Nemotron 3.5 Super VL (NVIDIA key),
+// then Llama 4 Scout on Workers AI (Llama 3.3 can't see images).
 export async function lookAt(env, { image, question }) {
   const input = {
     messages: [
@@ -36,7 +37,12 @@ export async function lookAt(env, { image, question }) {
     max_tokens: 1200,
     temperature: 0.1,
   };
-  const chain = [...(nemotronConfigured(env) ? [[nemotronVLModel(env), NEMOTRON_VL.name, 45000]] : []), [MODELS.llama4.id, MODELS.llama4.name, 60000]];
+  const gemini = providerConfigured(env, 'gemini') ? providerModelId(env, 'gemini') : null;
+  const chain = [
+    ...(gemini ? [[gemini, providerModelName(gemini), 30000]] : []),
+    ...(nemotronConfigured(env) ? [[nemotronVLModel(env), NEMOTRON_VL.name, 45000]] : []),
+    [MODELS.llama4.id, MODELS.llama4.name, 60000],
+  ];
   let lastErr;
   for (const [id, name, ms] of chain) {
     try {

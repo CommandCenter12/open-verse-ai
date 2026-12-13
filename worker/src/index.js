@@ -6,6 +6,7 @@ import { validateQuestion } from './qa.js';
 import { resolveAsk } from './ask.js';
 import { aiConfigured, DEFAULT_MODEL, MODELS, MODEL_ORDER, modelChain, PLUS } from './general.js';
 import { NEMOTRON, nemotronConfigured, nemotronModel } from './nemotron.js';
+import { providerConfigured } from './providers.js';
 import { loadMemory } from './memory.js';
 import { webProvider } from './tools.js';
 import { validatePageEdit, planPageEdit, PAGE_EDIT_BODY_BYTES } from './pageedit.js';
@@ -42,6 +43,7 @@ async function route(request, env, ctx) {
       index: { chunks: INDEX.N, built_at: INDEX.builtAt },
       general: { enabled: aiConfigured(env), model: env.AI_MODEL || DEFAULT_MODEL },
       nemotron: { enabled: nemotronConfigured(env) },
+      providers: { gemini: { enabled: providerConfigured(env, 'gemini') }, groq: { enabled: providerConfigured(env, 'groq') } },
       web_search: { provider: webProvider(env) },
       image: { provider: imageProvider(env) },
     });
