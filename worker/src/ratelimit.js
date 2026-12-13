@@ -130,3 +130,15 @@ export async function reserveGeneral(db, row, env, cost = 1) {
   }
   return { ok: true, used, limit: perKey }; // this key's AI answers today, for the extension's usage line
 }
+
+// "about 4 hours" / "about 2 h 15 min" / "about 20 minutes" until 00:00 UTC, when the daily AI
+// allowances (Workers AI and our per-key counts) reset.
+export function untilReset(now = new Date()) {
+  const next = new Date(now); next.setUTCHours(24, 0, 0, 0);
+  const mins = Math.max(1, Math.ceil((next - now) / 60000));
+  const h = Math.floor(mins / 60), m = mins % 60;
+  const text = h === 0 ? `about ${m} minute${m === 1 ? '' : 's'}` : m < 5 ? `about ${h} hour${h === 1 ? '' : 's'}` : `about ${h} h ${m} min`;
+  return { at: next.toISOString(), text };
+}
+export const dailyLimitMessage = (now = new Date()) =>
+  `Today's free AI allowance is used up. It resets in ${untilReset(now).text} (00:00 UTC).`;

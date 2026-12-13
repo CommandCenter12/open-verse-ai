@@ -1,7 +1,7 @@
 // Open Verse Ai API: Cloudflare Worker entry point.
 import { HttpError, json, errorResponse, readJson, corsHeaders, withHeaders, MAX_ASK_BODY_BYTES } from './http.js';
 import { createKey, authenticate, touchKey, revokeKey, sha256Hex } from './keys.js';
-import { enforceAsk, usage, hit, intVar, windows, cleanup, reserveGeneral, generalCost, isPriority } from './ratelimit.js';
+import { enforceAsk, usage, hit, intVar, windows, cleanup, reserveGeneral, generalCost, isPriority, dailyLimitMessage } from './ratelimit.js';
 import { validateQuestion } from './qa.js';
 import { resolveAsk } from './ask.js';
 import { aiConfigured, DEFAULT_MODEL, MODELS, MODEL_ORDER, modelChain, PLUS } from './general.js';
@@ -198,7 +198,7 @@ async function route(request, env, ctx) {
     try {
       return json(await planPageEdit(env, input), 200, rl);
     } catch (err) {
-      if (err && err.code === 'ai_daily_limit') throw new HttpError(429, 'ai_daily_limit', "Today's free AI allowance is used up. It resets at 00:00 UTC.");
+      if (err && err.code === 'ai_daily_limit') throw new HttpError(429, 'ai_daily_limit', dailyLimitMessage());
       throw err;
     }
   }
@@ -220,7 +220,7 @@ async function route(request, env, ctx) {
         where: request.cf && request.cf.latitude ? { latitude: request.cf.latitude, longitude: request.cf.longitude, city: request.cf.city, country: request.cf.country } : null,
       }), 200, rl);
     } catch (err) {
-      if (err && err.code === 'ai_daily_limit') throw new HttpError(429, 'ai_daily_limit', "Today's free AI allowance is used up. It resets at 00:00 UTC.");
+      if (err && err.code === 'ai_daily_limit') throw new HttpError(429, 'ai_daily_limit', dailyLimitMessage());
       throw err;
     }
   }
@@ -239,7 +239,7 @@ async function route(request, env, ctx) {
     try {
       return json(await lookAt(env, input), 200, rl);
     } catch (err) {
-      if (err && err.code === 'ai_daily_limit') throw new HttpError(429, 'ai_daily_limit', "Today's free AI allowance is used up. It resets at 00:00 UTC.");
+      if (err && err.code === 'ai_daily_limit') throw new HttpError(429, 'ai_daily_limit', dailyLimitMessage());
       throw err;
     }
   }

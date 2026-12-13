@@ -130,3 +130,11 @@ test('Workers AI daily allowance used up: Nemotron (own NVIDIA allowance) answer
   assert.equal(w.seen.length, 1);
   assert.equal(nv.length, 1);
 });
+
+test('the daily-limit message says how long until the reset', async () => {
+  const { untilReset, dailyLimitMessage } = await import('../src/ratelimit.js');
+  assert.equal(untilReset(new Date('2026-12-13T07:50:00Z')).text, 'about 16 h 10 min');
+  assert.equal(untilReset(new Date('2026-12-13T21:58:00Z')).text, 'about 2 hours');
+  assert.equal(untilReset(new Date('2026-12-13T23:40:00Z')).text, 'about 20 minutes');
+  assert.match(dailyLimitMessage(new Date('2026-12-13T21:00:00Z')), /resets in about 3 hours \(00:00 UTC\)/);
+});

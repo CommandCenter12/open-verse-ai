@@ -249,7 +249,7 @@ const MIN_CALL_MS = 8000;            // don't start a model call with less time 
 const PAGE_TOOLS = ['list_controls', 'page_action', 'read_current_tab'];
 
 // (Imported here, not at the top, so the prompt lines above keep their line numbers.)
-import { nemotronConfigured, nemotronVLModel, NEMOTRON_VL } from './nemotron.js';
+import { nemotronConfigured, nemotronVLModel, NEMOTRON_VL } from './nemotron.js'; import { untilReset } from './ratelimit.js';
 
 // Turns that need sight or detail go to the vision model: pictures, charts and screenshots, a
 // look_at_page this turn, or a big form or table (20+ controls, or controls placed by row/column).
@@ -320,7 +320,7 @@ export async function agentStep(env, input, deps = {}) {
       (nudged && canCall ? NUDGE : '') + (canCall ? extra : '') +
       (canCall ? '' : '\nYou have used all tool steps for this turn. Write the final answer now from what you have. Do not call tools.');
     const reserved = await deps.reserve();
-    if (!reserved.ok) throw new HttpError(429, 'general_quota', `AI quota used up (${reserved.reason}). Try again later.`);
+    if (!reserved.ok) throw new HttpError(429, 'general_quota', `${reserved.reason === 'general_quota_exceeded' ? 'This key has used its AI answers for today' : 'The AI answers for today are used up'}. They reset in ${untilReset().text} (00:00 UTC).`);
     if (reserved.used != null) { used.ai_today = reserved.used; used.ai_limit = reserved.limit; }
     let out, lastErr;
     for (const m of [...chain]) {

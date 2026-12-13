@@ -5,6 +5,7 @@
 //               the question isn't about Open Verse Ai itself, and general quota remains.
 //               For owner keys, the profile + top memory chunks are added as background.
 //   4. none     answered:false
+import { untilReset } from './ratelimit.js';
 import { tokenize } from './tokenize.js';
 import { HttpError } from './http.js';
 import { answer as docsAnswer } from './qa.js';
@@ -83,7 +84,7 @@ export async function resolveAsk({ index, question, topK, sourcesOnly, env, rese
         ...docs,
         general_unavailable: 'ai_daily_limit',
         ai_resets_at: next.toISOString(),
-        message: "Today's free AI allowance (Cloudflare Workers AI) is used up, so AI answers are paused until it resets at 00:00 UTC. " +
+        message: `Today's free AI allowance (Cloudflare Workers AI) is used up, so AI answers are paused until it resets at 00:00 UTC (in ${untilReset().text}). ` +
           'Answers from the docs and plain math (like 12*12) still work.',
       };
     }
