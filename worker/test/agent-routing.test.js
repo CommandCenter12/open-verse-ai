@@ -95,3 +95,28 @@ test('look_at_page reads screenshots with Nemotron VL, falling back to Llama 4 S
   r = await lookAt({ AI: { run: async () => ({ response: 'A table.' }) } }, { image: img, question: 'x' });
   assert.equal(r.model, 'Llama 4 Scout 17B');
 });
+
+test('model failures become clear errors, not a bare "Something went wrong"', async () => {
+  // Workers AI daily allowance (error 4006): no backup is tried, and the caller gets the daily-limit error.
+  let w = workers(() => { throw new Error('AiError: 4006: you have used up your daily free allocation of 10,000 neurons'); });
+  await assert.rejects(step({ AI: w.AI }, 'hello'), (e) => e.code === 'ai_daily_limit');
+  assert.equal(w.seen.length, 1);
+  // Any other failure: Qwen is tried as the backup, then a 502 that says what happened.
+  w = workers(() => { throw new Error('AiError: 5021: The input is too long for the context window'); });
+  await assert.rejects(step({ AI: w.AI }, 'hello'), (e) => e.status === 502 && /more page text than it can read/.test(e.message));
+  assert.deepEqual(w.seen.map((c) => c.model), [LLAMA33, '@cf/qwen/qwen3.8-27b']);
+});
+
+test('Llama 3.3 gets a smaller tool-result budget, and older control lists shrink to a note', async () => {
+  const big = { controls: Array.from({ length: 60 }, (_, i) => ({ ref: i + 1, kind: 'field:text', label: 'Question number ' + i + ' '.padEnd(200, 'x') })) };
+  const steps = [
+    { name: 'list_controls', args: {}, result: big },
+    { name: 'page_action', args: { action: 'click', ref: 1 }, result: { ok: true } },
+    { name: 'list_controls', args: {}, result: big },
+  ];
+  const w = workers(() => ({ response: 'done' }));
+  await step({ AI: w.AI }, 'go on', { steps });
+  const sys = w.seen[0].input.messages[0].content;
+  assert.match(sys, /Older control list, replaced by a newer list_controls below/);
+  assert.ok(sys.length < 9146 + 28000 + 3000, `system prompt ${sys.length} chars`);
+});
